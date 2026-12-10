@@ -1,0 +1,433 @@
+{
+  "entities": {
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Trusted allowlist document granting Admin privileges to a specific user UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "grantedBy", "createdAt"]
+    },
+    "AllowedEmail": {
+      "title": "AllowedEmail",
+      "description": "Admin-registered email allowlist entry controlling Google login access, role (admin, pml, supervisor), and mapped PML officer name.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "pml", "supervisor"]
+        },
+        "officerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "registeredBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "officerName", "registeredBy", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated team member profile with role and linked survey PML officer name.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "pml", "supervisor", "petugas"]
+        },
+        "officerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "officerName", "createdAt", "updatedAt"]
+    },
+    "QuarterPeriod": {
+      "title": "QuarterPeriod",
+      "description": "Quarterly SERUTI cycle configuration and single-document dataVersion sentinel for ~200-user sync.",
+      "type": "object",
+      "properties": {
+        "year": {
+          "type": "number"
+        },
+        "quarter": {
+          "type": "string",
+          "enum": ["I", "II", "III", "IV"]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "dataVersion": {
+          "type": "number"
+        },
+        "lastAdminAction": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "lastAdminUpdateBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "allocationCount": {
+          "type": "number"
+        },
+        "anomalyCount": {
+          "type": "number"
+        },
+        "guideCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "year",
+        "quarter",
+        "label",
+        "isActive",
+        "isLocked",
+        "dataVersion",
+        "lastAdminAction",
+        "lastAdminUpdateBy",
+        "allocationCount",
+        "anomalyCount",
+        "guideCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfficerAllocation": {
+      "title": "OfficerAllocation",
+      "description": "Quarterly NKS / area allocation mapping each enumeration unit to PCL and PML officers.",
+      "type": "object",
+      "properties": {
+        "quarterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kodeWilayah": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "nks": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "kecamatan": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "desa": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "pplName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pmlName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pplCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "pmlCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "quarterId",
+        "kodeWilayah",
+        "nks",
+        "kecamatan",
+        "desa",
+        "pplName",
+        "pmlName",
+        "pplCode",
+        "pmlCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnomalyGuide": {
+      "title": "AnomalyGuide",
+      "description": "Quarterly dictionary of SERUTI anomaly codes with official explanation and repair instructions.",
+      "type": "object",
+      "properties": {
+        "quarterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "anomalyCode": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "anomalyCategory": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "anomalyExplanation": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "repairInstruction": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["Tinggi", "Sedang", "Rendah"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "quarterId",
+        "anomalyCode",
+        "anomalyCategory",
+        "anomalyExplanation",
+        "repairInstruction",
+        "priority",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnomalyRecord": {
+      "title": "AnomalyRecord",
+      "description": "Individual SERUTI anomaly case with review status (belum_diperiksa, diperbaiki, dibiarkan) and mandatory note when dibiarkan.",
+      "type": "object",
+      "properties": {
+        "quarterId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordKey": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kodeWilayah": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "nks": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "noRuta": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "namaKrt": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kecamatan": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "desa": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "anomalyCode": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "anomalyCategory": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "anomalyDescription": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "variableName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "initialValue": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "correctedValue": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "pplName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pmlName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["belum_diperiksa", "diperbaiki", "dibiarkan"]
+        },
+        "confirmationNote": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "confirmedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "confirmedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "confirmedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "quarterId",
+        "recordKey",
+        "kodeWilayah",
+        "nks",
+        "noRuta",
+        "namaKrt",
+        "kecamatan",
+        "desa",
+        "anomalyCode",
+        "anomalyCategory",
+        "anomalyDescription",
+        "variableName",
+        "initialValue",
+        "correctedValue",
+        "pplName",
+        "pmlName",
+        "status",
+        "confirmationNote",
+        "confirmedBy",
+        "confirmedByUid",
+        "confirmedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Trusted admin role grants checked by Firestore security rules."
+    },
+    "/allowedEmails/{emailId}": {
+      "schema": { "$ref": "#/entities/AllowedEmail" },
+      "description": "Admin-registered email allowlist defining permitted Google accounts, role (admin/pml/supervisor), and PML officer mapping."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles isolated to owner and admin."
+    },
+    "/quarters/{quarterId}": {
+      "schema": { "$ref": "#/entities/QuarterPeriod" },
+      "description": "Quarterly SERUTI cycles and single-doc dataVersion sentinel."
+    },
+    "/allocations/{allocId}": {
+      "schema": { "$ref": "#/entities/OfficerAllocation" },
+      "description": "Quarterly officer allocations (NKS/Area to PCL & PML)."
+    },
+    "/anomalyGuides/{guideId}": {
+      "schema": { "$ref": "#/entities/AnomalyGuide" },
+      "description": "Quarterly anomaly code explanations and repair instructions."
+    },
+    "/anomalies/{anomalyId}": {
+      "schema": { "$ref": "#/entities/AnomalyRecord" },
+      "description": "Quarterly SERUTI anomaly rows and officer confirmation records."
+    }
+  }
+}

@@ -1,0 +1,659 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  ChevronDown,
+  LogOut,
+  Menu,
+  Moon,
+  RefreshCw,
+  ShieldCheck,
+  Sun,
+  X,
+} from 'lucide-react';
+import { AdminTab } from './components/AdminTab';
+import { AuthGate } from './components/AuthGate';
+import { OverviewTab } from './components/OverviewTab';
+import { RoundedSelect } from './components/RoundedSelect';
+import { VerityLogo } from './components/VerityLogo';
+import { WorkbenchTab, type WorkbenchFilterState } from './components/WorkbenchTab';
+import { mergeWithOfficialSerutiGuides } from './data/officialSerutiGuides';
+import { useTheme } from './hooks/useTheme';
+import { auth, googleProvider } from './lib/firebase';
+import {
+  ensureUserProfile,
+  fetchQuarterWorkspaceData,
+  fetchQuarters,
+  subscribeQuarterSentinel,
+  UnregisteredEmailError,
+} from './lib/serutiService';
+import { showToast, veritySwal } from './lib/swal';
+import {
+  getRoleLabel,
+  type AnomalyGuide,
+  type AnomalyRecord,
+  type AppTab,
+  type OfficerAllocation,
+  type QuarterPeriod,
+  type UserProfile,
+} from './types/seruti';
+
+const DEFAULT_FILTERS: WorkbenchFilterState = {
+  search: '',
+  pml: '',
+  pcl: '',
+  nks: '',
+  namaKrt: '',
+  anomalyCode: '',
+  kecamatan: '',
+  status: 'all',
+};
+
+export default function App() {
+  const { theme, toggleTheme } = useTheme();
+
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<AppTab>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [workbenchFilters, setWorkbenchFilters] =
+    useState<WorkbenchFilterState>(DEFAULT_FILTERS);
+
+  const [quarters, setQuarters] = useState<QuarterPeriod[]>([]);
+  const [selectedQuarterId, setSelectedQuarterId] = useState<string>('');
+  const [anomalies, setAnomalies] = useState<AnomalyRecord[]>([]);
+  const [allocations, setAllocations] = useState<OfficerAllocation[]>([]);
+  const [guides, setGuides] = useState<AnomalyGuide[]>([]);
+  const [loadingData, setLoadingData] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+
+  const [loadedVersion, setLoadedVersion] = useState<number | null>(null);
+  const [serverQuarterMeta, setServerQuarterMeta] =
+    useState<QuarterPeriod | null>(null);
+  const promptedVersionRef = useRef<number | null>(null);
+  const appliedPmlAutoFilterUidRef = useRef<string | null>(null);
+  const accountRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedQuarter = useMemo(() => {
+    const found = quarters.find((q) => q.id === selectedQuarterId) || null;
+    if (serverQuarterMeta && found && serverQuarterMeta.id === found.id) {
+      return serverQuarterMeta;
+    }
+    return found;
+  }, [quarters, selectedQuarterId, serverQuarterMeta]);
+
+  const effectiveGuides = useMemo(
+    () => mergeWithOfficialSerutiGuides(selectedQuarterId || 'builtin', guides),
+    [selectedQuarterId, guides]
+  );
+
+  const hasAdminUpdate = Boolean(
+    selectedQuarter &&
+      loadedVersion !== null &&
+      selectedQuarter.dataVersion > loadedVersion
+  );
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setUserProfile(null);
+        setUnregisteredEmail(null);
+        setQuarters([]);
+        setAnomalies([]);
+        setAllocations([]);
+        setGuides([]);
+        setSelectedQuarterId('');
+        setLoadedVersion(null);
+        setServerQuarterMeta(null);
+        setActiveTab('overview');
+        appliedPmlAutoFilterUidRef.current = null;
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const profile = await ensureUserProfile(user);
+        setUserProfile(profile);
+        setUnregisteredEmail(null);
+        setAuthError(null);
+      } catch (err) {
+        setUserProfile(null);
+        if (err instanceof UnregisteredEmailError) {
+          setUnregisteredEmail(err.email);
+          setAuthError(null);
+        } else {
+          setUnregisteredEmail(null);
+          setAuthError(
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat profil akun. Pastikan email Google terverifikasi.'
+          );
+        }
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Auto-apply PML filter once when a PML user signs in so their own anomalies are ready immediately
+  useEffect(() => {
+    if (!userProfile) return;
+    if (userProfile.role !== 'admin' && activeTab === 'admin') {
+      setActiveTab('overview');
+    }
+    if (appliedPmlAutoFilterUidRef.current !== userProfile.uid) {
+      appliedPmlAutoFilterUidRef.current = userProfile.uid;
+      if (userProfile.role === 'pml' && userProfile.officerName) {
+        setWorkbenchFilters({
+          ...DEFAULT_FILTERS,
+          pml: userProfile.officerName,
+        });
+      } else {
+        setWorkbenchFilters(DEFAULT_FILTERS);
+      }
+    }
+  }, [userProfile, activeTab]);
+
+  const loadWorkspace = useCallback(
+    async (preferredQuarterId?: string) => {
+      if (!firebaseUser || !userProfile) return;
+      setLoadingData(true);
+      try {
+        const quarterList = await fetchQuarters();
+        setQuarters(quarterList);
+
+        const targetQuarter =
+          (preferredQuarterId
+            ? quarterList.find((q) => q.id === preferredQuarterId)
+            : undefined) ||
+          quarterList.find((q) => q.isActive) ||
+          quarterList[0] ||
+          null;
+
+        if (!targetQuarter) {
+          setSelectedQuarterId('');
+          setServerQuarterMeta(null);
+          setLoadedVersion(null);
+          setAnomalies([]);
+          setAllocations([]);
+          setGuides([]);
+          return;
+        }
+
+        setSelectedQuarterId(targetQuarter.id);
+        setServerQuarterMeta(targetQuarter);
+
+        const data = await fetchQuarterWorkspaceData(targetQuarter.id);
+        setAnomalies(data.anomalies);
+        setAllocations(data.allocations);
+        setGuides(data.guides);
+        setLoadedVersion(targetQuarter.dataVersion);
+        promptedVersionRef.current = targetQuarter.dataVersion;
+        setLastSyncedAt(new Date());
+      } catch (err) {
+        await veritySwal({
+          icon: 'error',
+          title: 'Gagal Memuat Data Triwulan',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Terjadi kesalahan koneksi Cloud Firestore.',
+        });
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [firebaseUser, userProfile]
+  );
+
+  useEffect(() => {
+    if (authReady && firebaseUser && userProfile) {
+      void loadWorkspace();
+    }
+  }, [authReady, firebaseUser, userProfile?.uid, loadWorkspace]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !userProfile || !selectedQuarterId) return;
+    const unsub = subscribeQuarterSentinel(selectedQuarterId, (liveMeta) => {
+      if (!liveMeta) return;
+      setServerQuarterMeta(liveMeta);
+      setQuarters((prev) =>
+        prev.map((q) => (q.id === liveMeta.id ? liveMeta : q))
+      );
+    });
+    return unsub;
+  }, [authReady, firebaseUser, userProfile, selectedQuarterId]);
+
+  useEffect(() => {
+    if (!hasAdminUpdate || !selectedQuarter) return;
+    if (promptedVersionRef.current === selectedQuarter.dataVersion) return;
+    promptedVersionRef.current = selectedQuarter.dataVersion;
+
+    void veritySwal({
+      icon: 'info',
+      title: 'Admin Memperbarui Data Triwulan',
+      html: `<div class="text-left text-xs leading-relaxed space-y-2">
+        <p><strong>${selectedQuarter.label}</strong> baru saja diperbarui ke versi <span class="font-data font-semibold">v${selectedQuarter.dataVersion}</span>.</p>
+        <p class="opacity-80">Perubahan: ${selectedQuarter.lastAdminAction} (oleh ${selectedQuarter.lastAdminUpdateBy})</p>
+        <p>Muat ulang data sekarang agar daftar anomali, alokasi petugas, dan panduan perbaikan Anda tetap sinkron.</p>
+      </div>`,
+      confirmButtonText: 'Muat Ulang Data Sekarang',
+      showCancelButton: true,
+      cancelButtonText: 'Nanti',
+    }).then((res) => {
+      if (res.isConfirmed) {
+        void loadWorkspace(selectedQuarter.id);
+      }
+    });
+  }, [hasAdminUpdate, selectedQuarter, loadWorkspace]);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Login Google dibatalkan atau gagal.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAccountMenuOpen(false);
+    await signOut(auth);
+    void showToast('info', 'Anda telah keluar dari Es Serut-I.');
+  };
+
+  const handleSwitchQuarter = async (nextQuarterId: string) => {
+    if (!nextQuarterId || nextQuarterId === selectedQuarterId) return;
+    setWorkbenchFilters({
+      ...DEFAULT_FILTERS,
+      pml:
+        userProfile?.role === 'pml' && userProfile.officerName
+          ? userProfile.officerName
+          : '',
+    });
+    await loadWorkspace(nextQuarterId);
+  };
+
+  const handleRecordUpdated = (updated: AnomalyRecord) => {
+    setAnomalies((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item))
+    );
+  };
+
+  const handleJumpToWorkbench = (partial: {
+    pml?: string;
+    pcl?: string;
+    nks?: string;
+    namaKrt?: string;
+    anomalyCode?: string;
+    kecamatan?: string;
+    status?: 'all' | 'belum_diperiksa' | 'diperbaiki' | 'dibiarkan';
+  }) => {
+    setWorkbenchFilters({
+      search: '',
+      pml: partial.pml || '',
+      pcl: partial.pcl || '',
+      nks: partial.nks || '',
+      namaKrt: partial.namaKrt || '',
+      anomalyCode: partial.anomalyCode || '',
+      kecamatan: partial.kecamatan || '',
+      status: partial.status || 'all',
+    });
+    setActiveTab('workbench');
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <VerityLogo size="md" showTagline />
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Menyiapkan sesi ruang kerja...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !userProfile) {
+    return (
+      <AuthGate
+        onSignIn={handleSignIn}
+        onSignOut={firebaseUser ? handleSignOut : undefined}
+        unregisteredEmail={unregisteredEmail}
+        signingIn={signingIn}
+        errorMsg={authError}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
+  const isAdmin = userProfile.role === 'admin';
+  const selesaiCount = anomalies.filter((a) => a.status !== 'belum_diperiksa').length;
+
+  const navItems: { key: AppTab; label: string; adminOnly?: boolean }[] = [
+    { key: 'overview', label: 'Rekap & Progres' },
+    { key: 'workbench', label: 'Pemeriksaan Anomali' },
+    { key: 'admin', label: 'Halaman Admin', adminOnly: true },
+  ];
+
+  const visibleNavItems = navItems.filter((item) => !item.adminOnly || isAdmin);
+
+  const userInitials = (userProfile.displayName || userProfile.email)
+    .split(' ')
+    .map((s) => s[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const quarterOptions = quarters.map((q) => ({
+    value: q.id,
+    label: q.label,
+    hint: q.isActive ? '· Aktif' : undefined,
+  }));
+
+  const roleBadgeClass =
+    userProfile.role === 'admin'
+      ? 'border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 text-[#0369A1] dark:text-sky-300'
+      : userProfile.role === 'supervisor'
+      ? 'border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+      : 'border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300';
+
+  return (
+    <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Es Serut-I Header with Italic Tagline + Raised Folder-Tab Navigation Bar */}
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0D1826]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3 pb-2.5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="md:hidden p-2 -ml-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              aria-label="Menu navigasi"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('overview')}
+              className="cursor-pointer focus:outline-none text-left min-w-0"
+            >
+              <VerityLogo size="md" showTagline />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {quarters.length > 0 && (
+              <div className="hidden sm:block w-44">
+                <RoundedSelect
+                  value={selectedQuarterId}
+                  onChange={(val) => void handleSwitchQuarter(val)}
+                  options={quarterOptions}
+                  menuAlign="right"
+                  ariaLabel="Pilih periode triwulan"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void loadWorkspace(selectedQuarterId || undefined)}
+              disabled={loadingData}
+              title="Muat ulang data terbaru"
+              aria-label="Muat ulang data terbaru"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#132235] hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Tema Terang' : 'Tema Gelap'}
+              aria-label="Ubah tema terang atau gelap"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#132235] hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <div className="relative" ref={accountRef}>
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-2 pl-2 pr-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#132235] hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <span className="w-6 h-6 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold inline-flex items-center justify-center">
+                  {userInitials}
+                </span>
+                <span className="hidden xl:inline text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[120px] truncate">
+                  {userProfile.officerName || userProfile.displayName}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="absolute right-0 mt-2 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1826] shadow-xl p-3 space-y-3 z-50">
+                  <div className="px-2 py-1 space-y-1.5 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      {userProfile.displayName}
+                    </p>
+                    <p className="font-data text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {userProfile.email}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold ${roleBadgeClass}`}
+                      >
+                        <ShieldCheck className="w-3 h-3" />
+                        {getRoleLabel(userProfile.role)}
+                      </span>
+                      {userProfile.officerName && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          {userProfile.officerName}
+                        </span>
+                      )}
+                    </div>
+                    {selectedQuarter && (
+                      <p className="font-data text-[11px] text-slate-400 pt-0.5">
+                        Data v{loadedVersion ?? selectedQuarter.dataVersion}
+                        {lastSyncedAt
+                          ? ` · Sync ${lastSyncedAt.toLocaleTimeString('id-ID', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}`
+                          : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Keluar Akun
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop Raised Folder-Tab Navigation Strip (Active Tab Blue in Light Mode) */}
+        <div className="hidden md:block max-w-[1440px] mx-auto px-4 sm:px-6">
+          <nav
+            aria-label="Navigasi Utama"
+            className="inline-flex items-end bg-slate-100/95 dark:bg-[#08101A] border border-b-0 border-slate-200/80 dark:border-slate-800 rounded-t-2xl px-1.5 pt-1.5 -mb-px"
+          >
+            {visibleNavItems.map((item) => {
+              const active = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveTab(item.key)}
+                  className={`relative px-5 pt-2.5 pb-3 inline-flex flex-col items-center justify-center rounded-t-xl text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#EFF9FF] dark:bg-[#132235] text-[#0284C7] dark:text-sky-300 font-semibold shadow-xs border-x border-t border-sky-200/90 dark:border-sky-800/60'
+                      : 'text-slate-500 dark:text-slate-400 font-medium hover:text-[#0284C7] dark:hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{item.label}</span>
+                    {item.key === 'workbench' && anomalies.length > 0 && (
+                      <span
+                        className={`font-data text-[11px] ${
+                          active
+                            ? 'text-[#0369A1] dark:text-cyan-300 font-bold'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        ({selesaiCount}/{anomalies.length})
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`mt-1.5 h-[3px] rounded-full transition-all ${
+                      active
+                        ? 'w-9 bg-[#0284C7] dark:bg-sky-400 opacity-100'
+                        : 'w-0 bg-transparent opacity-0'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Mobile Drawer Navigation */}
+        {mobileMenuOpen && (
+          <div className="md:hidden bg-white dark:bg-[#0D1826] border-t border-slate-200 dark:border-slate-800 px-4 py-3 space-y-3">
+            {quarters.length > 0 && (
+              <RoundedSelect
+                value={selectedQuarterId}
+                onChange={(val) => {
+                  void handleSwitchQuarter(val);
+                  setMobileMenuOpen(false);
+                }}
+                options={quarterOptions}
+                ariaLabel="Pilih periode triwulan"
+              />
+            )}
+            <div className="flex flex-col gap-1">
+              {visibleNavItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.key);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-medium ${
+                    activeTab === item.key
+                      ? 'bg-[#0284C7] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Admin Reload Guard Banner */}
+      {hasAdminUpdate && selectedQuarter && (
+        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-4">
+          <div className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <p className="font-semibold text-amber-950 dark:text-amber-200">
+                Admin memperbarui data {selectedQuarter.label} (v{loadedVersion} → v
+                {selectedQuarter.dataVersion})
+              </p>
+              <p className="text-amber-800 dark:text-amber-300">
+                {selectedQuarter.lastAdminAction} · Muat ulang data sekarang agar tidak terjadi konflik sinkronisasi.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadWorkspace(selectedQuarter.id)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Muat Ulang Sekarang
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'overview' && (
+          <OverviewTab
+            quarter={selectedQuarter}
+            anomalies={anomalies}
+            guides={effectiveGuides}
+            loading={loadingData}
+            isAdmin={isAdmin}
+            onJumpToWorkbench={handleJumpToWorkbench}
+            onGoToAdmin={() => setActiveTab('admin')}
+          />
+        )}
+
+        {activeTab === 'workbench' && (
+          <WorkbenchTab
+            quarter={selectedQuarter}
+            anomalies={anomalies}
+            guides={effectiveGuides}
+            userProfile={userProfile}
+            loading={loadingData}
+            hasAdminUpdate={hasAdminUpdate}
+            onReloadNow={() => loadWorkspace(selectedQuarterId || undefined)}
+            onRecordUpdated={handleRecordUpdated}
+            filters={workbenchFilters}
+            onChangeFilters={setWorkbenchFilters}
+          />
+        )}
+
+        {activeTab === 'admin' && isAdmin && (
+          <AdminTab
+            userProfile={userProfile}
+            quarters={quarters}
+            selectedQuarter={selectedQuarter}
+            anomalies={anomalies}
+            allocations={allocations}
+            guides={guides}
+            effectiveGuides={effectiveGuides}
+            onRefreshAll={loadWorkspace}
+          />
+        )}
+      </main>
+    </div>
+  );
+}

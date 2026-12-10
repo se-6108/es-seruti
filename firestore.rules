@@ -1,0 +1,410 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 160
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && userEmailLower() == 'fayadh.latsar91@gmail.com';
+    }
+
+    function hasAllowedEmail() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/allowedEmails/$(userEmailLower()));
+    }
+
+    function allowedEmailData() {
+      return get(/databases/$(database)/documents/allowedEmails/$(userEmailLower())).data;
+    }
+
+    function isRegisteredUser() {
+      return isBootstrapAdmin() || hasAllowedEmail();
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (hasAllowedEmail() && allowedEmailData().role == 'admin')
+      );
+    }
+
+    function isPmlOwnerOfAnomaly(anomalyData) {
+      return hasAllowedEmail()
+        && allowedEmailData().role == 'pml'
+        && allowedEmailData().officerName is string
+        && allowedEmailData().officerName.size() >= 1
+        && anomalyData.pmlName is string
+        && anomalyData.pmlName.lower() == allowedEmailData().officerName.lower();
+    }
+
+    // 3. Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'grantedBy', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAllowedEmail(data) {
+      return data.keys().hasAll(['email', 'role', 'officerName', 'registeredBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'role', 'officerName', 'registeredBy', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['admin', 'pml', 'supervisor']
+        && data.officerName is string && data.officerName.size() <= 120
+        && data.registeredBy is string && data.registeredBy.size() >= 1 && data.registeredBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'officerName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'officerName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['admin', 'pml', 'supervisor', 'petugas']
+        && data.officerName is string && data.officerName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuarterPeriod(data) {
+      return data.keys().hasAll([
+          'year', 'quarter', 'label', 'isActive', 'isLocked', 'dataVersion',
+          'lastAdminAction', 'lastAdminUpdateBy', 'allocationCount',
+          'anomalyCount', 'guideCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'year', 'quarter', 'label', 'isActive', 'isLocked', 'dataVersion',
+          'lastAdminAction', 'lastAdminUpdateBy', 'allocationCount',
+          'anomalyCount', 'guideCount', 'createdAt', 'updatedAt'
+        ])
+        && data.year is number && data.year >= 2020 && data.year <= 2100
+        && data.quarter in ['I', 'II', 'III', 'IV']
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.isActive is bool
+        && data.isLocked is bool
+        && data.dataVersion is number && data.dataVersion >= 1
+        && data.lastAdminAction is string && data.lastAdminAction.size() <= 200
+        && data.lastAdminUpdateBy is string && data.lastAdminUpdateBy.size() <= 120
+        && data.allocationCount is number && data.allocationCount >= 0
+        && data.anomalyCount is number && data.anomalyCount >= 0
+        && data.guideCount is number && data.guideCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOfficerAllocation(data) {
+      return data.keys().hasAll([
+          'quarterId', 'kodeWilayah', 'nks', 'kecamatan', 'desa',
+          'pplName', 'pmlName', 'pplCode', 'pmlCode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'quarterId', 'kodeWilayah', 'nks', 'kecamatan', 'desa',
+          'pplName', 'pmlName', 'pplCode', 'pmlCode', 'createdAt', 'updatedAt'
+        ])
+        && data.quarterId is string && data.quarterId.size() >= 1 && data.quarterId.size() <= 40 && data.quarterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.kodeWilayah is string && data.kodeWilayah.size() <= 40
+        && data.nks is string && data.nks.size() >= 1 && data.nks.size() <= 40
+        && data.kecamatan is string && data.kecamatan.size() <= 100
+        && data.desa is string && data.desa.size() <= 100
+        && data.pplName is string && data.pplName.size() <= 120
+        && data.pmlName is string && data.pmlName.size() <= 120
+        && data.pplCode is string && data.pplCode.size() <= 40
+        && data.pmlCode is string && data.pmlCode.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnomalyGuide(data) {
+      return data.keys().hasAll([
+          'quarterId', 'anomalyCode', 'anomalyCategory',
+          'anomalyExplanation', 'repairInstruction', 'priority',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'quarterId', 'anomalyCode', 'anomalyCategory',
+          'anomalyExplanation', 'repairInstruction', 'priority',
+          'createdAt', 'updatedAt'
+        ])
+        && data.quarterId is string && data.quarterId.size() >= 1 && data.quarterId.size() <= 40 && data.quarterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.anomalyCode is string && data.anomalyCode.size() >= 1 && data.anomalyCode.size() <= 60
+        && data.anomalyCategory is string && data.anomalyCategory.size() <= 120
+        && data.anomalyExplanation is string && data.anomalyExplanation.size() >= 1 && data.anomalyExplanation.size() <= 2000
+        && data.repairInstruction is string && data.repairInstruction.size() >= 1 && data.repairInstruction.size() <= 2000
+        && data.priority in ['Tinggi', 'Sedang', 'Rendah']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnomalyRecord(data) {
+      return data.keys().hasAll([
+          'quarterId', 'recordKey', 'kodeWilayah', 'nks', 'noRuta', 'namaKrt',
+          'kecamatan', 'desa', 'anomalyCode', 'anomalyCategory',
+          'anomalyDescription', 'variableName', 'initialValue', 'correctedValue',
+          'pplName', 'pmlName', 'status', 'confirmationNote',
+          'confirmedBy', 'confirmedByUid', 'confirmedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'quarterId', 'recordKey', 'kodeWilayah', 'nks', 'noRuta', 'namaKrt',
+          'kecamatan', 'desa', 'anomalyCode', 'anomalyCategory',
+          'anomalyDescription', 'variableName', 'initialValue', 'correctedValue',
+          'pplName', 'pmlName', 'status', 'confirmationNote',
+          'confirmedBy', 'confirmedByUid', 'confirmedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.quarterId is string && data.quarterId.size() >= 1 && data.quarterId.size() <= 40 && data.quarterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.recordKey is string && data.recordKey.size() >= 1 && data.recordKey.size() <= 120
+        && data.kodeWilayah is string && data.kodeWilayah.size() <= 40
+        && data.nks is string && data.nks.size() >= 1 && data.nks.size() <= 40
+        && data.noRuta is string && data.noRuta.size() <= 30
+        && data.namaKrt is string && data.namaKrt.size() <= 120
+        && data.kecamatan is string && data.kecamatan.size() <= 100
+        && data.desa is string && data.desa.size() <= 100
+        && data.anomalyCode is string && data.anomalyCode.size() >= 1 && data.anomalyCode.size() <= 60
+        && data.anomalyCategory is string && data.anomalyCategory.size() <= 120
+        && data.anomalyDescription is string && data.anomalyDescription.size() <= 500
+        && data.variableName is string && data.variableName.size() <= 100
+        && data.initialValue is string && data.initialValue.size() <= 200
+        && data.correctedValue is string && data.correctedValue.size() <= 200
+        && data.pplName is string && data.pplName.size() <= 120
+        && data.pmlName is string && data.pmlName.size() <= 120
+        && data.status in ['belum_diperiksa', 'diperbaiki', 'dibiarkan']
+        && data.confirmationNote is string && data.confirmationNote.size() <= 1500
+        && (data.status != 'dibiarkan' || data.confirmationNote.size() >= 3)
+        && data.confirmedBy is string && data.confirmedBy.size() <= 120
+        && data.confirmedByUid is string && data.confirmedByUid.size() <= 128
+        && (data.confirmedAt == null || data.confirmedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidAdminGrant(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /allowedEmails/{emailId} {
+      allow get: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && (userEmailLower() == emailId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidAllowedEmail(incoming())
+        && incoming().email.lower() == emailId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidAllowedEmail(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officerName', 'registeredBy', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isAdmin()
+        && emailId != 'fayadh.latsar91@gmail.com';
+    }
+
+    match /users/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && isOwner(uid)
+        && incoming().uid == uid
+        && incoming().email.lower() == userEmailLower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapAdmin() && incoming().role == 'admin') ||
+          (hasAllowedEmail() && incoming().role == allowedEmailData().role && incoming().officerName == allowedEmailData().officerName)
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officerName', 'displayName', 'updatedAt'])) ||
+          (
+            isOwner(uid)
+            && hasAllowedEmail()
+            && incoming().role == allowedEmailData().role
+            && incoming().officerName == allowedEmailData().officerName
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officerName', 'displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /quarters/{quarterId} {
+      allow get: if isVerifiedUser() && isValidId(quarterId) && isRegisteredUser();
+      allow list: if isVerifiedUser() && existing().year >= 2020 && isRegisteredUser();
+      allow create: if isVerifiedUser()
+        && isValidId(quarterId)
+        && isValidQuarterPeriod(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(quarterId)
+        && isValidQuarterPeriod(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'isActive', 'isLocked', 'dataVersion',
+          'lastAdminAction', 'lastAdminUpdateBy', 'allocationCount',
+          'anomalyCount', 'guideCount', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(quarterId) && isAdmin();
+    }
+
+    match /allocations/{allocId} {
+      allow get: if isVerifiedUser() && isValidId(allocId) && isRegisteredUser();
+      allow list: if isVerifiedUser() && existing().quarterId is string && isRegisteredUser();
+      allow create: if isVerifiedUser()
+        && isValidId(allocId)
+        && isValidOfficerAllocation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/quarters/$(incoming().quarterId));
+      allow update: if isVerifiedUser()
+        && isValidId(allocId)
+        && isValidOfficerAllocation(incoming())
+        && incoming().quarterId == existing().quarterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeWilayah', 'nks', 'kecamatan', 'desa',
+          'pplName', 'pmlName', 'pplCode', 'pmlCode', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(allocId) && isAdmin();
+    }
+
+    match /anomalyGuides/{guideId} {
+      allow get: if isVerifiedUser() && isValidId(guideId) && isRegisteredUser();
+      allow list: if isVerifiedUser() && existing().quarterId is string && isRegisteredUser();
+      allow create: if isVerifiedUser()
+        && isValidId(guideId)
+        && isValidAnomalyGuide(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/quarters/$(incoming().quarterId));
+      allow update: if isVerifiedUser()
+        && isValidId(guideId)
+        && isValidAnomalyGuide(incoming())
+        && incoming().quarterId == existing().quarterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'anomalyCode', 'anomalyCategory', 'anomalyExplanation',
+          'repairInstruction', 'priority', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(guideId) && isAdmin();
+    }
+
+    match /anomalies/{anomalyId} {
+      allow get: if isVerifiedUser() && isValidId(anomalyId) && isRegisteredUser();
+      allow list: if isVerifiedUser() && existing().quarterId is string && isRegisteredUser();
+      allow create: if isVerifiedUser()
+        && isValidId(anomalyId)
+        && isValidAnomalyRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/quarters/$(incoming().quarterId));
+      allow update: if isVerifiedUser()
+        && isValidId(anomalyId)
+        && isValidAnomalyRecord(incoming())
+        && incoming().quarterId == existing().quarterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'recordKey', 'kodeWilayah', 'nks', 'noRuta', 'namaKrt',
+              'kecamatan', 'desa', 'anomalyCode', 'anomalyCategory',
+              'anomalyDescription', 'variableName', 'initialValue', 'correctedValue',
+              'pplName', 'pmlName', 'status', 'confirmationNote',
+              'confirmedBy', 'confirmedByUid', 'confirmedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'correctedValue', 'confirmationNote',
+              'confirmedBy', 'confirmedByUid', 'confirmedAt', 'updatedAt'
+            ])
+            && incoming().status in ['diperbaiki', 'dibiarkan']
+            && incoming().confirmedByUid == request.auth.uid
+            && incoming().confirmedAt == request.time
+            && isPmlOwnerOfAnomaly(existing())
+            && get(/databases/$(database)/documents/quarters/$(existing().quarterId)).data.isLocked == false
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(anomalyId) && isAdmin();
+    }
+  }
+}

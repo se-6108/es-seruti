@@ -1,0 +1,8 @@
+{
+  "name": "VerityQ — SERUTI Anomaly Review",
+  "description": "Quarterly SERUTI anomaly examination, officer confirmation workbench, and multi-quarter data administration platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

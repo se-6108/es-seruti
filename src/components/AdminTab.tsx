@@ -1,0 +1,1991 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
+  Lock,
+  MailPlus,
+  Pencil,
+  Plus,
+  Search,
+  Shield,
+  Sparkles,
+  Trash2,
+  Unlock,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { parseGuideExplanation } from '../data/officialSerutiGuides';
+import {
+  downloadUploadTemplate,
+  parseAllocationFile,
+  parseAllowedEmailFile,
+  parseAnomalyFiles,
+  parseGuideFile,
+  type CsvDelimiterPreference,
+  type ParseResult,
+  type ParsedAllocationRow,
+  type ParsedAllowedEmailRow,
+  type ParsedAnomalyRow,
+  type ParsedGuideRow,
+  type UploadKind,
+} from '../lib/excelEngine';
+import {
+  activateQuarterPeriod,
+  createQuarterPeriod,
+  deleteAllowedEmail,
+  deleteAnomalyGuide,
+  fetchAllowedEmails,
+  seedOfficialGuidesToQuarter,
+  toggleQuarterLock,
+  uploadAllocationsBatch,
+  uploadAllowedEmailsBatch,
+  uploadAnomaliesBatch,
+  uploadGuidesBatch,
+  upsertAllowedEmail,
+  upsertAnomalyGuide,
+} from '../lib/serutiService';
+import { promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  getRoleLabel,
+  type AllowedEmailEntry,
+  type AnomalyGuide,
+  type AnomalyRecord,
+  type OfficerAllocation,
+  type QuarterCode,
+  type QuarterPeriod,
+  type UserProfile,
+  type UserRole,
+} from '../types/seruti';
+import { RoundedSelect } from './RoundedSelect';
+
+interface AdminTabProps {
+  userProfile: UserProfile;
+  quarters: QuarterPeriod[];
+  selectedQuarter: QuarterPeriod | null;
+  anomalies: AnomalyRecord[];
+  allocations: OfficerAllocation[];
+  guides: AnomalyGuide[];
+  effectiveGuides: AnomalyGuide[];
+  onRefreshAll: (selectQuarterId?: string) => Promise<void>;
+}
+
+type AdminSection = 'upload' | 'guides' | 'quarters' | 'users';
+type DataUploadKind = Exclude<UploadKind, 'emails'>;
+
+export function AdminTab({
+  userProfile,
+  quarters,
+  selectedQuarter,
+  anomalies,
+  allocations,
+  guides,
+  effectiveGuides,
+  onRefreshAll,
+}: AdminTabProps) {
+  const [section, setSection] = useState<AdminSection>('upload');
+  const [uploadKind, setUploadKind] = useState<DataUploadKind>('anomalies');
+  const [uploadMode, setUploadMode] = useState<'merge' | 'replace'>('merge');
+  const [syncAllocToAnomalies, setSyncAllocToAnomalies] = useState(true);
+  const [csvDelimiterPref, setCsvDelimiterPref] =
+    useState<CsvDelimiterPreference>('auto');
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+
+  const [anomalyPreview, setAnomalyPreview] =
+    useState<ParseResult<ParsedAnomalyRow> | null>(null);
+  const [allocPreview, setAllocPreview] =
+    useState<ParseResult<ParsedAllocationRow> | null>(null);
+  const [guidePreview, setGuidePreview] =
+    useState<ParseResult<ParsedGuideRow> | null>(null);
+  const [committing, setCommitting] = useState(false);
+  const [progressPct, setProgressPct] = useState(0);
+
+  const [newYear, setNewYear] = useState<number>(new Date().getFullYear());
+  const [newQuarterCode, setNewQuarterCode] = useState<QuarterCode>('I');
+  const [makeActiveOnCreate, setMakeActiveOnCreate] = useState(true);
+  const [quarterBusy, setQuarterBusy] = useState(false);
+
+  // Section 3: Email Allowlist & 3-Role Access Management (Admin / PML / Supervisor)
+  const [allowedEmails, setAllowedEmails] = useState<AllowedEmailEntry[]>([]);
+  const [emailsLoading, setEmailsLoading] = useState(false);
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [newRoleInput, setNewRoleInput] = useState<UserRole>('pml');
+  const [newOfficerInput, setNewOfficerInput] = useState('');
+  const [addingEmail, setAddingEmail] = useState(false);
+  const [emailDrafts, setEmailDrafts] = useState<
+    Record<string, { role: UserRole; officerName: string }>
+  >({});
+  const [bulkEmailPreview, setBulkEmailPreview] =
+    useState<ParseResult<ParsedAllowedEmailRow> | null>(null);
+  const [importingEmails, setImportingEmails] = useState(false);
+
+  // Section: Kamus Anomali (Add / Edit / Delete / Seed Official SERUTI 2026 Q1–Q21)
+  const [guideSearch, setGuideSearch] = useState('');
+  const [guideFormOpen, setGuideFormOpen] = useState(false);
+  const [editingGuideCode, setEditingGuideCode] = useState<string | null>(null);
+  const [guideCodeInput, setGuideCodeInput] = useState('');
+  const [guideCategoryInput, setGuideCategoryInput] = useState('');
+  const [guideRuleInput, setGuideRuleInput] = useState('');
+  const [guideExplanationInput, setGuideExplanationInput] = useState('');
+  const [guideInstructionInput, setGuideInstructionInput] = useState('');
+  const [guideSaving, setGuideSaving] = useState(false);
+  const [seedingGuides, setSeedingGuides] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const emailFileInputRef = useRef<HTMLInputElement | null>(null);
+  const guideFormRef = useRef<HTMLDivElement | null>(null);
+  const actorName = userProfile.displayName || userProfile.email;
+
+  const knownPmlNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const a of allocations) {
+      if (a.pmlName && a.pmlName !== 'Belum Dialokasikan') names.add(a.pmlName);
+    }
+    for (const r of anomalies) {
+      if (r.pmlName && r.pmlName !== 'Belum Dialokasikan') names.add(r.pmlName);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [allocations, anomalies]);
+
+  const loadAllowedEmails = async () => {
+    setEmailsLoading(true);
+    try {
+      const list = await fetchAllowedEmails();
+      setAllowedEmails(list);
+      const drafts: Record<string, { role: UserRole; officerName: string }> = {};
+      for (const entry of list) {
+        drafts[entry.id] = {
+          role: entry.role,
+          officerName: entry.officerName || '',
+        };
+      }
+      setEmailDrafts(drafts);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Memuat Daftar Email Terdaftar',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setEmailsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section !== 'users') return;
+    void loadAllowedEmails();
+  }, [section]);
+
+  const clearPreviews = () => {
+    setSelectedFiles([]);
+    setAnomalyPreview(null);
+    setAllocPreview(null);
+    setGuidePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const runFileParse = async (
+    files: File[],
+    delimPref: CsvDelimiterPreference = csvDelimiterPref
+  ) => {
+    if (!selectedQuarter) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Belum Ada Triwulan Aktif',
+        text: 'Buat dan pilih periode triwulan terlebih dahulu pada bagian Kelola Triwulan.',
+      });
+      return;
+    }
+    if (files.length === 0) return;
+
+    try {
+      setSelectedFiles(files);
+      if (uploadKind === 'anomalies') {
+        const res = await parseAnomalyFiles(files, allocations, effectiveGuides, delimPref);
+        setAnomalyPreview(res);
+      } else if (uploadKind === 'allocations') {
+        const res = await parseAllocationFile(files[0], delimPref);
+        setAllocPreview(res);
+      } else {
+        const res = await parseGuideFile(files[0], delimPref);
+        setGuidePreview(res);
+      }
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Membaca File',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Pastikan format file adalah .xlsx atau .csv yang valid.',
+      });
+    }
+  };
+
+  const handleSelectFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    await runFileParse(files, csvDelimiterPref);
+  };
+
+  const handleChangeCsvDelimiterPref = async (next: CsvDelimiterPreference) => {
+    setCsvDelimiterPref(next);
+    if (
+      selectedFiles.length > 0 &&
+      selectedFiles.some((f) => /\.csv$/i.test(f.name) || f.type === 'text/csv')
+    ) {
+      await runFileParse(selectedFiles, next);
+    }
+  };
+
+  const handleDownloadTemplateCsv = async (kind: UploadKind) => {
+    const chosen = await promptCsvDelimiter('Pilih Pemisah Kolom Template CSV');
+    if (!chosen) return;
+    downloadUploadTemplate(kind, 'csv', chosen);
+    void showToast(
+      'success',
+      `Template .csv (${chosen === ';' ? 'Titik Koma' : 'Koma'}, Format Text) berhasil diunduh.`
+    );
+  };
+
+  const activePreview =
+    uploadKind === 'anomalies'
+      ? anomalyPreview
+      : uploadKind === 'allocations'
+      ? allocPreview
+      : guidePreview;
+
+  const handleCommitUpload = async () => {
+    if (!selectedQuarter || !activePreview) return;
+    if (activePreview.validRows.length === 0) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Tidak Ada Baris Valid',
+        text: 'Perbaiki error kolom yang ditandai pada pratinjau atau gunakan template resmi.',
+      });
+      return;
+    }
+
+    const kindLabel =
+      uploadKind === 'anomalies'
+        ? 'Tarikan Anomali Terbaru'
+        : uploadKind === 'allocations'
+        ? 'Alokasi Petugas'
+        : 'Keterangan & Instruksi Perbaikan Anomali';
+
+    const modeDesc =
+      uploadMode === 'replace'
+        ? 'TIMPA (menghapus seluruh data lama di triwulan ini lalu menggantinya)'
+        : 'GABUNG / MERGE (menambah baris baru & memperbarui data yang ada tanpa menghapus konfirmasi petugas)';
+
+    const confirm = await veritySwal({
+      icon: uploadMode === 'replace' ? 'warning' : 'question',
+      title: `Unggah ${kindLabel}?`,
+      html: `<div class="text-left text-xs leading-relaxed space-y-2">
+        <p><strong>Periode:</strong> ${selectedQuarter.label}</p>
+        <p><strong>Baris valid:</strong> ${activePreview.validRows.length} baris (${activePreview.invalidRows.length} baris dilewati)</p>
+        <p><strong>Mode:</strong> ${modeDesc}</p>
+        <p class="opacity-75">Setelah selesai, versi data naik ke <strong>v${selectedQuarter.dataVersion + 1}</strong> dan seluruh perangkat petugas akan diminta memuat ulang data agar tetap sinkron.</p>
+      </div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Simpan ke Cloud',
+      cancelButtonText: 'Batal',
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    setCommitting(true);
+    setProgressPct(5);
+    try {
+      if (uploadKind === 'anomalies' && anomalyPreview) {
+        const res = await uploadAnomaliesBatch({
+          quarter: selectedQuarter,
+          rows: anomalyPreview.validRows,
+          mode: uploadMode,
+          existingAnomalies: anomalies,
+          actorName,
+          onProgress: setProgressPct,
+        });
+        clearPreviews();
+        await onRefreshAll(selectedQuarter.id);
+        await veritySwal({
+          icon: 'success',
+          title: 'Tarikan Anomali Berhasil Diunggah',
+          text: `${res.inserted} baris baru ditambahkan dan ${res.updated} baris diperbarui pada ${selectedQuarter.label}. Versi data naik ke v${selectedQuarter.dataVersion + 1}.`,
+        });
+      } else if (uploadKind === 'allocations' && allocPreview) {
+        const res = await uploadAllocationsBatch({
+          quarter: selectedQuarter,
+          rows: allocPreview.validRows,
+          mode: uploadMode,
+          syncAnomalies: syncAllocToAnomalies,
+          existingAllocations: allocations,
+          existingAnomalies: anomalies,
+          actorName,
+          onProgress: setProgressPct,
+        });
+        clearPreviews();
+        await onRefreshAll(selectedQuarter.id);
+        await veritySwal({
+          icon: 'success',
+          title: 'Alokasi Petugas Berhasil Diunggah',
+          text: `${res.savedCount} NKS tersimpan${
+            res.syncedAnomaliesCount > 0
+              ? ` dan ${res.syncedAnomaliesCount} anomali ikut disinkronkan nama PML/PCL-nya`
+              : ''
+          }.`,
+        });
+      } else if (uploadKind === 'guides' && guidePreview) {
+        const res = await uploadGuidesBatch({
+          quarter: selectedQuarter,
+          rows: guidePreview.validRows,
+          mode: uploadMode,
+          existingGuides: guides,
+          actorName,
+          onProgress: setProgressPct,
+        });
+        clearPreviews();
+        await onRefreshAll(selectedQuarter.id);
+        await veritySwal({
+          icon: 'success',
+          title: 'Keterangan & Instruksi Anomali Tersimpan',
+          text: `${res.savedCount} kode panduan berhasil diunggah dan otomatis tampil di popup pemeriksaan PML.`,
+        });
+      }
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Mengunggah Data',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Terjadi kesalahan saat menulis batch ke Firestore.',
+      });
+    } finally {
+      setCommitting(false);
+      setProgressPct(0);
+    }
+  };
+
+  const handleCreateQuarter = async () => {
+    const qOrder: Record<QuarterCode, number> = { I: 1, II: 2, III: 3, IV: 4 };
+    const candidateId = `${newYear}-Q${qOrder[newQuarterCode]}`;
+    if (quarters.some((q) => q.id === candidateId)) {
+      await veritySwal({
+        icon: 'info',
+        title: 'Periode Sudah Ada',
+        text: `Periode Triwulan ${newQuarterCode} ${newYear} sudah terdaftar.`,
+      });
+      return;
+    }
+
+    setQuarterBusy(true);
+    try {
+      const created = await createQuarterPeriod(
+        newYear,
+        newQuarterCode,
+        makeActiveOnCreate,
+        quarters,
+        actorName
+      );
+      await onRefreshAll(created.id);
+      void showToast('success', `${created.label} berhasil dibuat.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Membuat Triwulan',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleActivateQuarter = async (q: QuarterPeriod) => {
+    setQuarterBusy(true);
+    try {
+      await activateQuarterPeriod(q, quarters, actorName);
+      await onRefreshAll(q.id);
+      void showToast('success', `${q.label} ditetapkan sebagai kegiatan aktif.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Mengaktifkan Periode',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleToggleLock = async (q: QuarterPeriod) => {
+    const confirm = await veritySwal({
+      icon: 'question',
+      title: q.isLocked ? `Buka Kunci ${q.label}?` : `Kunci Input ${q.label}?`,
+      text: q.isLocked
+        ? 'PML akan dapat kembali menyimpan perubahan konfirmasi pada periode ini.'
+        : 'PML hanya akan memiliki akses baca pada periode ini sampai Anda membukanya kembali.',
+      showCancelButton: true,
+      confirmButtonText: q.isLocked ? 'Ya, Buka Kunci' : 'Ya, Kunci Periode',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setQuarterBusy(true);
+    try {
+      await toggleQuarterLock(q, actorName);
+      await onRefreshAll(q.id);
+      void showToast(
+        'success',
+        q.isLocked ? 'Periode dibuka kembali.' : 'Periode berhasil dikunci.'
+      );
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Mengubah Status Kunci',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleAddAllowedEmail = async () => {
+    setAddingEmail(true);
+    try {
+      await upsertAllowedEmail({
+        email: newEmailInput,
+        role: newRoleInput,
+        officerName: newRoleInput === 'pml' ? newOfficerInput : '',
+        actorUid: userProfile.uid,
+      });
+      setNewEmailInput('');
+      setNewOfficerInput('');
+      await loadAllowedEmails();
+      void showToast('success', 'Email Google berhasil didaftarkan ke Es Serut-I.');
+    } catch (err) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Tidak Dapat Mendaftarkan Email',
+        text: err instanceof Error ? err.message : 'Periksa kembali email dan nama PML.',
+      });
+    } finally {
+      setAddingEmail(false);
+    }
+  };
+
+  const handleSaveAllowedEmailRow = async (entry: AllowedEmailEntry) => {
+    const draft = emailDrafts[entry.id];
+    if (!draft) return;
+    try {
+      await upsertAllowedEmail({
+        email: entry.email,
+        role: draft.role,
+        officerName: draft.role === 'pml' ? draft.officerName : '',
+        actorUid: userProfile.uid,
+        existingEntry: entry,
+      });
+      await loadAllowedEmails();
+      void showToast('success', `Akses ${entry.email} diperbarui.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Memperbarui Akses',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    }
+  };
+
+  const handleDeleteAllowedEmail = async (entry: AllowedEmailEntry) => {
+    const confirm = await veritySwal({
+      icon: 'warning',
+      title: `Cabut Akses ${entry.email}?`,
+      text: 'Email ini tidak lagi dapat masuk ke Es Serut-I sampai Anda mendaftarkannya kembali.',
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Cabut Akses',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    try {
+      await deleteAllowedEmail(entry.id);
+      await loadAllowedEmails();
+      void showToast('success', `Akses ${entry.email} dicabut.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Menghapus Email',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    }
+  };
+
+  const handleSelectBulkEmailFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const res = await parseAllowedEmailFile(file, csvDelimiterPref);
+      setBulkEmailPreview(res);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Membaca File Email',
+        text: err instanceof Error ? err.message : 'Format file tidak valid.',
+      });
+    }
+  };
+
+  const handleCommitBulkEmails = async () => {
+    if (!bulkEmailPreview || bulkEmailPreview.validRows.length === 0) return;
+    setImportingEmails(true);
+    try {
+      const res = await uploadAllowedEmailsBatch({
+        rows: bulkEmailPreview.validRows,
+        existingEntries: allowedEmails,
+        actorUid: userProfile.uid,
+      });
+      setBulkEmailPreview(null);
+      if (emailFileInputRef.current) emailFileInputRef.current.value = '';
+      await loadAllowedEmails();
+      void showToast('success', `${res.savedCount} email akses berhasil didaftarkan.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Mengimpor Daftar Email',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setImportingEmails(false);
+    }
+  };
+
+  const filteredEffectiveGuides = useMemo(() => {
+    const q = guideSearch.trim().toLowerCase();
+    if (!q) return effectiveGuides;
+    return effectiveGuides.filter((g) => {
+      const parsed = parseGuideExplanation(g.anomalyExplanation);
+      const hay = `${g.anomalyCode} ${g.anomalyCategory} ${parsed.validationRule} ${parsed.explanation} ${g.repairInstruction}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [effectiveGuides, guideSearch]);
+
+  const openCreateGuideForm = () => {
+    setEditingGuideCode(null);
+    setGuideCodeInput('');
+    setGuideCategoryInput('');
+    setGuideRuleInput('');
+    setGuideExplanationInput('');
+    setGuideInstructionInput('');
+    setGuideFormOpen(true);
+    setTimeout(() => guideFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+  };
+
+  const openEditGuideForm = (guide: AnomalyGuide) => {
+    const parsed = parseGuideExplanation(guide.anomalyExplanation);
+    setEditingGuideCode(guide.anomalyCode);
+    setGuideCodeInput(guide.anomalyCode);
+    setGuideCategoryInput(guide.anomalyCategory || '');
+    setGuideRuleInput(parsed.validationRule || '');
+    setGuideExplanationInput(parsed.explanation || '');
+    setGuideInstructionInput(guide.repairInstruction || '');
+    setGuideFormOpen(true);
+    setTimeout(() => guideFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+  };
+
+  const handleSaveGuideForm = async () => {
+    if (!selectedQuarter) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Belum Ada Triwulan Aktif',
+        text: 'Pilih atau buat periode triwulan terlebih dahulu sebelum menyimpan kamus anomali.',
+      });
+      return;
+    }
+
+    setGuideSaving(true);
+    try {
+      await upsertAnomalyGuide({
+        quarter: selectedQuarter,
+        anomalyCode: guideCodeInput,
+        anomalyCategory: guideCategoryInput,
+        validationRule: guideRuleInput,
+        explanation: guideExplanationInput,
+        repairInstruction: guideInstructionInput,
+        existingGuides: guides,
+        actorName,
+      });
+      setGuideFormOpen(false);
+      setEditingGuideCode(null);
+      await onRefreshAll(selectedQuarter.id);
+      void showToast(
+        'success',
+        `Kamus anomali ${guideCodeInput.trim().toUpperCase()} berhasil disimpan ke database.`
+      );
+    } catch (err) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Gagal Menyimpan Kamus Anomali',
+        text: err instanceof Error ? err.message : 'Periksa kembali isian formulir.',
+      });
+    } finally {
+      setGuideSaving(false);
+    }
+  };
+
+  const handleDeleteGuideItem = async (guide: AnomalyGuide) => {
+    if (!selectedQuarter) return;
+    const confirm = await veritySwal({
+      icon: 'warning',
+      title: `Hapus Kamus ${guide.anomalyCode}?`,
+      text: `Hapus entri ${guide.anomalyCode} dari database ${selectedQuarter.label}? (Untuk kode bawaan Q1–Q21, entri akan kembali ke versi standar SERUTI 2026.)`,
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Hapus',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    try {
+      await deleteAnomalyGuide({
+        quarter: selectedQuarter,
+        guide,
+        existingGuides: guides,
+        actorName,
+      });
+      await onRefreshAll(selectedQuarter.id);
+      void showToast('success', `Kamus ${guide.anomalyCode} dihapus dari database triwulan.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Menghapus Kamus',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    }
+  };
+
+  const handleSeedOfficialGuides = async () => {
+    if (!selectedQuarter) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Belum Ada Triwulan Aktif',
+        text: 'Buat dan pilih periode triwulan terlebih dahulu.',
+      });
+      return;
+    }
+    const confirm = await veritySwal({
+      icon: 'question',
+      title: 'Simpan Kamus Resmi Q1–Q21 ke Database?',
+      html: `<div class="text-left text-xs leading-relaxed space-y-2">
+        <p>Aksi ini akan menyimpan seluruh <strong>21 kamus resmi SERUTI 2026 (Q1–Q21)</strong> beserta logika validasi dan referensi Kuesioner VSERUTI26.INTI ke database Cloud untuk <strong>${selectedQuarter.label}</strong>.</p>
+        <p class="opacity-75">Kode kustom tambahan Anda (mis. Q22) tetap aman karena menggunakan mode <strong>Gabung / Merge</strong>.</p>
+      </div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Simpan Q1–Q21 ke Cloud',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setSeedingGuides(true);
+    try {
+      const res = await seedOfficialGuidesToQuarter({
+        quarter: selectedQuarter,
+        existingGuides: guides,
+        mode: 'merge',
+        actorName,
+      });
+      await onRefreshAll(selectedQuarter.id);
+      void showToast(
+        'success',
+        `${res.savedCount} kamus resmi SERUTI 2026 (Q1–Q21) berhasil disimpan ke Cloud.`
+      );
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Menyimpan Kamus Resmi',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setSeedingGuides(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+            Administrasi Data, Kamus Anomali & Registrasi Email
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Target aktif:{' '}
+            <strong className="text-[#0284C7] dark:text-sky-400">
+              {selectedQuarter ? selectedQuarter.label : 'Belum dipilih'}
+            </strong>
+            {selectedQuarter ? ` · v${selectedQuarter.dataVersion}` : ''}
+          </p>
+        </div>
+
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80 self-start">
+          {(
+            [
+              ['upload', 'Upload & Template', Upload],
+              ['guides', `Kamus Anomali (${effectiveGuides.length})`, BookOpen],
+              ['quarters', 'Kelola Triwulan I–IV', Calendar],
+              ['users', 'Registrasi Email & Peran', Users],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSection(key)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                section === key
+                  ? 'bg-[#0284C7] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* SECTION 1: 3-DATASET UPLOAD CENTER (Text-Formatted Templates + Schema-Agnostic Multi-File Upload) */}
+      {section === 'upload' && (
+        <div className="space-y-5">
+          {!selectedQuarter ? (
+            <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                  Buat Periode Triwulan Terlebih Dahulu
+                </h2>
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  Buka menu &ldquo;Kelola Triwulan I–IV&rdquo; untuk membuat periode aktif sebelum mengunggah data.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSection('quarters')}
+                className="px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                Buat Triwulan Sekarang
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {(
+                  [
+                    {
+                      key: 'anomalies' as const,
+                      title: '1. Tarikan Anomali (Bisa Multi-File)',
+                      desc: 'Upload sekaligus file Q1–Q21, file khusus Q16 (r301, r306, r307, r456k3), maupun anomali format baru di masa depan.',
+                      countLabel: `${anomalies.length} baris`,
+                      icon: FileSpreadsheet,
+                    },
+                    {
+                      key: 'allocations' as const,
+                      title: '2. Alokasi Petugas (Kunci NKS)',
+                      desc: 'Upload daftar alokasi (Kode Kec, Kecamatan, Desa, Nama SLS, NKS, PML, PCL) dengan Primary Key NKS.',
+                      countLabel: `${allocations.length} NKS`,
+                      icon: Users,
+                    },
+                    {
+                      key: 'guides' as const,
+                      title: '3. Keterangan & Instruksi Perbaikan',
+                      desc: 'Upload massal kamus kode anomali (Q1–Q21 atau kode baru), atau kelola tambah/edit langsung di tab Kamus Anomali.',
+                      countLabel: `${effectiveGuides.length} panduan aktif`,
+                      icon: BookOpen,
+                    },
+                  ]
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = uploadKind === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setUploadKind(item.key);
+                        clearPreviews();
+                      }}
+                      className={`text-left rounded-2xl border p-5 transition-all cursor-pointer space-y-2 ${
+                        active
+                          ? 'border-[#0284C7] dark:border-sky-500 bg-[#EFF9FF] dark:bg-[#0C1D2E]'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1826] hover:border-sky-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`w-8 h-8 rounded-xl inline-flex items-center justify-center ${
+                            active
+                              ? 'bg-[#0284C7] text-white'
+                              : 'bg-sky-50 dark:bg-slate-800 text-[#0284C7] dark:text-sky-400'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <span className="font-data text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {item.countLabel}
+                        </span>
+                      </div>
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {item.title}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {item.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-6 space-y-6">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Langkah 1 · Unduh Template Resmi (Seluruh Kolom Format TEXT @)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Seluruh kolom template diformat sebagai <strong>Text</strong> agar angka 0 di awal (seperti <span className="font-data font-semibold">020</span>, <span className="font-data font-semibold">008</span>, <span className="font-data font-semibold">00153</span>) tidak pernah terpotong oleh Excel.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadUploadTemplate(uploadKind, 'xlsx');
+                        void showToast(
+                          'success',
+                          'Template .xlsx (Format Text @) berhasil diunduh.'
+                        );
+                      }}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-950/80 text-[#0369A1] dark:text-sky-300 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Unduh Template (.xlsx Text)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadTemplateCsv(uploadKind)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Unduh Template (.csv , / ;)
+                    </button>
+                  </div>
+                </div>
+
+                {uploadKind === 'anomalies' && (
+                  <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] px-4 py-3 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                    <Sparkles className="w-4 h-4 text-[#0284C7] dark:text-cyan-400 shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      <strong className="text-slate-900 dark:text-white">
+                        Mendukung Q16 & Anomali Kolom Custom Masa Depan:
+                      </strong>{' '}
+                      Anda bisa memilih <strong>beberapa file sekaligus</strong> (misal Query Result Q1–Q21 + Query Result Q16). Sistem hanya mewajibkan kolom <span className="font-data font-semibold">nks</span> dan <span className="font-data font-semibold">anomali</span>; seluruh kolom tambahan apa pun (<span className="font-data">r301, r306, r307, r456k3</span>, atau kolom baru di masa depan) otomatis ditangkap dan tampil sebagai chip detail di popup pemeriksaan!
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Langkah 2 · Pilih Mode & Unggah File ({selectedQuarter.label})
+                    </h3>
+                    <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
+                      <button
+                        type="button"
+                        onClick={() => setUploadMode('merge')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                          uploadMode === 'merge'
+                            ? 'bg-[#0284C7] text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        Gabung / Merge (Aman)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUploadMode('replace')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                          uploadMode === 'replace'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        Timpa Triwulan (Replace)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    {uploadKind === 'allocations' ? (
+                      <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncAllocToAnomalies}
+                          onChange={(e) => setSyncAllocToAnomalies(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
+                        />
+                        Otomatis sinkronkan PML/PCL & wilayah pada anomali berdasarkan Primary Key NKS
+                      </label>
+                    ) : (
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/40 text-[11px] font-medium text-[#0369A1] dark:text-sky-300">
+                        {uploadKind === 'anomalies'
+                          ? 'Primary Key Alokasi: Kolom NKS (Auto-Join PML/PCL + Deteksi Kolom Dinamis)'
+                          : 'Primary Key Panduan: Kolom kode_anomali'}
+                      </span>
+                    )}
+
+                    <div className="inline-flex items-center gap-1.5 text-xs">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Pemisah CSV Upload:
+                      </span>
+                      <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+                        {(
+                          [
+                            ['auto', 'Auto'],
+                            [';', 'Titik Koma (;)'],
+                            [',', 'Koma (,)'],
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => void handleChangeCsvDelimiterPref(val)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                              csvDelimiterPref === val
+                                ? 'bg-[#0284C7] text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-dashed border-sky-300 dark:border-slate-700 bg-[#F5FAFD] dark:bg-[#08101A] p-6 text-center space-y-3">
+                    <Upload className="w-5 h-5 text-[#0284C7] dark:text-sky-400 mx-auto" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                        {uploadKind === 'anomalies'
+                          ? 'Pilih 1 atau beberapa file .xlsx / .csv sekaligus (Q1–Q21 + Q16 + file custom)'
+                          : 'Pilih file .xlsx atau .csv untuk validasi & pratinjau'}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {uploadMode === 'merge'
+                          ? 'Mode Merge mempertahankan status Diperbaiki / Dibiarkan beserta catatan PML.'
+                          : 'Mode Replace menghapus data lama jenis ini di triwulan aktif sebelum menulis ulang.'}
+                      </p>
+                    </div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple={uploadKind === 'anomalies'}
+                      accept=".xlsx,.xls,.csv"
+                      onChange={(e) => void handleSelectFiles(e.target.files)}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        {uploadKind === 'anomalies'
+                          ? 'Pilih 1 atau Lebih File Anomali'
+                          : 'Pilih File dari Perangkat'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {activePreview && (
+                  <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                          Pratinjau & Validasi · {activePreview.fileName}
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-data text-slate-600 dark:text-slate-300">
+                            {activePreview.sheetName}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 font-data font-semibold text-emerald-700 dark:text-emerald-300">
+                            {activePreview.validRows.length} valid
+                          </span>
+                          {activePreview.invalidRows.length > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 font-data font-semibold text-rose-700 dark:text-rose-300">
+                              {activePreview.invalidRows.length} error
+                            </span>
+                          )}
+                          {activePreview.duplicateKeys > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 font-data font-semibold text-amber-700 dark:text-amber-300">
+                              {activePreview.duplicateKeys} duplikat
+                            </span>
+                          )}
+                          {uploadKind === 'anomalies' &&
+                            typeof activePreview.matchedNksCount === 'number' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 font-data font-semibold text-[#0369A1] dark:text-sky-300">
+                                Auto-Join NKS: {activePreview.matchedNksCount} cocok
+                                {activePreview.unmatchedNksCount
+                                  ? ` · ${activePreview.unmatchedNksCount} belum ada di alokasi`
+                                  : ''}
+                              </span>
+                            )}
+                          {uploadKind === 'anomalies' &&
+                            activePreview.detectedDynamicColumns &&
+                            activePreview.detectedDynamicColumns.length > 0 && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 font-data font-semibold text-indigo-700 dark:text-indigo-300">
+                                Kolom Dinamis: {activePreview.detectedDynamicColumns.join(', ')}
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={clearPreviews}
+                          disabled={committing}
+                          className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={committing || activePreview.validRows.length === 0}
+                          onClick={handleCommitUpload}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {committing
+                            ? `Mengunggah ${progressPct}%`
+                            : `Simpan ${activePreview.validRows.length} Baris Valid`}
+                        </button>
+                      </div>
+                    </div>
+
+                    {committing && (
+                      <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-[#0284C7] transition-all duration-200"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {activePreview.invalidRows.length > 0 && (
+                      <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 text-xs text-rose-700 dark:text-rose-300 space-y-1">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <AlertTriangle className="w-4 h-4" />
+                          {activePreview.invalidRows.length} baris error akan dilewati:
+                        </div>
+                        <ul className="list-disc pl-5 space-y-0.5 font-data text-[11px]">
+                          {activePreview.invalidRows.slice(0, 5).map((r, idx) => (
+                            <li key={`${r.rowIndex}-${idx}`}>
+                              Baris {r.rowIndex}: {r.error}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                            <th className="py-2.5 px-3 text-center">Baris</th>
+                            {uploadKind === 'anomalies' && (
+                              <>
+                                <th className="py-2.5 px-3 text-center">NKS / NuRT</th>
+                                <th className="py-2.5 px-3">SLS / KRT</th>
+                                <th className="py-2.5 px-3 text-center">Kode</th>
+                                <th className="py-2.5 px-3 text-center">Rincian / Nilai Dinamis</th>
+                                <th className="py-2.5 px-3">PML / PCL</th>
+                              </>
+                            )}
+                            {uploadKind === 'allocations' && (
+                              <>
+                                <th className="py-2.5 px-3 text-center">NKS</th>
+                                <th className="py-2.5 px-3">Kecamatan / Desa</th>
+                                <th className="py-2.5 px-3">Nama PML</th>
+                                <th className="py-2.5 px-3">Nama PCL</th>
+                              </>
+                            )}
+                            {uploadKind === 'guides' && (
+                              <>
+                                <th className="py-2.5 px-3 text-center">Kode Anomali</th>
+                                <th className="py-2.5 px-3">Kategori</th>
+                                <th className="py-2.5 px-3">Keterangan</th>
+                                <th className="py-2.5 px-3">Instruksi</th>
+                              </>
+                            )}
+                            <th className="py-2.5 px-3 text-center">Validasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {uploadKind === 'anomalies' &&
+                            anomalyPreview?.rows.slice(0, 12).map((r, idx) => (
+                              <tr key={`${r.recordKey}-${idx}`}>
+                                <td className="py-2 px-3 text-center font-data text-slate-500">{r.rowIndex}</td>
+                                <td className="py-2 px-3 text-center font-data">{r.nks} / {r.noRuta}</td>
+                                <td className="py-2 px-3 max-w-[190px] truncate">{r.namaKrt}</td>
+                                <td className="py-2 px-3 text-center font-data font-semibold text-[#0284C7] dark:text-sky-400">{r.anomalyCode}</td>
+                                <td className="py-2 px-3 text-center font-data max-w-[240px] truncate">{r.initialValue}</td>
+                                <td className="py-2 px-3">{r.pmlName} · {r.pplName}</td>
+                                <td className="py-2 px-3 text-center">
+                                  {r.error ? (
+                                    <span className="text-rose-600 dark:text-rose-400">{r.error}</span>
+                                  ) : (
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">Valid</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          {uploadKind === 'allocations' &&
+                            allocPreview?.rows.slice(0, 12).map((r, idx) => (
+                              <tr key={`${r.nks}-${idx}`}>
+                                <td className="py-2 px-3 text-center font-data text-slate-500">{r.rowIndex}</td>
+                                <td className="py-2 px-3 text-center font-data">{r.nks}</td>
+                                <td className="py-2 px-3">{r.kecamatan} / {r.desa}</td>
+                                <td className="py-2 px-3 font-medium">{r.pmlName}</td>
+                                <td className="py-2 px-3">{r.pplName}</td>
+                                <td className="py-2 px-3 text-center">
+                                  {r.error ? (
+                                    <span className="text-rose-600 dark:text-rose-400">{r.error}</span>
+                                  ) : (
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">Valid</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          {uploadKind === 'guides' &&
+                            guidePreview?.rows.slice(0, 12).map((r, idx) => (
+                              <tr key={`${r.anomalyCode}-${idx}`}>
+                                <td className="py-2 px-3 text-center font-data text-slate-500">{r.rowIndex}</td>
+                                <td className="py-2 px-3 text-center font-data font-semibold text-[#0284C7] dark:text-sky-400">{r.anomalyCode}</td>
+                                <td className="py-2 px-3">{r.anomalyCategory}</td>
+                                <td className="py-2 px-3 max-w-xs truncate">{r.anomalyExplanation}</td>
+                                <td className="py-2 px-3 max-w-xs truncate">{r.repairInstruction}</td>
+                                <td className="py-2 px-3 text-center">
+                                  {r.error ? (
+                                    <span className="text-rose-600 dark:text-rose-400">{r.error}</span>
+                                  ) : (
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">Valid</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {uploadKind === 'guides' && (
+                <section className="rounded-2xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Database Kamus SERUTI 2026 (Q1–Q21) Sudah Siap Pakai
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Saat ini aktif <strong>{effectiveGuides.length} kode</strong> ({guides.length} tersimpan di Cloud). Anda dapat menambah kode baru, mengedit logika validasi, keterangan, atau instruksi perbaikan secara langsung tanpa perlu upload Excel.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('guides')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Kelola Kamus Anomali
+                  </button>
+                </section>
+              )}
+
+              {uploadKind === 'allocations' && allocations.length > 0 && (
+                <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Alokasi Petugas Terdaftar ({allocations.length} NKS)
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto max-h-72">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                          <th className="py-2.5 px-4 text-center">NKS</th>
+                          <th className="py-2.5 px-4">Kecamatan / Desa</th>
+                          <th className="py-2.5 px-4">PML</th>
+                          <th className="py-2.5 px-4">PCL</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {allocations.slice(0, 50).map((a) => (
+                          <tr key={a.id}>
+                            <td className="py-2 px-4 text-center font-data">{a.nks}</td>
+                            <td className="py-2 px-4">{a.kecamatan} · {a.desa}</td>
+                            <td className="py-2 px-4 font-medium">{a.pmlName}</td>
+                            <td className="py-2 px-4">{a.pplName}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* SECTION: KAMUS ANOMALI RESMI SERUTI 2026 (Q1–Q21) + ADD / EDIT / DELETE */}
+      {section === 'guides' && (
+        <div className="space-y-5">
+          {/* Header & Action Bar */}
+          <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Kamus Keterangan, Logika Validasi & Instruksi Perbaikan
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 font-data font-semibold text-[#0369A1] dark:text-sky-300">
+                    {effectiveGuides.length} Kode Aktif
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 font-data font-semibold text-emerald-700 dark:text-emerald-300">
+                    {guides.length} Tersimpan di Cloud
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Sumber bawaan: Daftar Anomali SERUTI Triwulan IV 2026 & Kuesioner VSERUTI26.INTI
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={!selectedQuarter || seedingGuides}
+                  onClick={() => void handleSeedOfficialGuides()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-950/80 disabled:opacity-50 text-[#0369A1] dark:text-sky-300 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {seedingGuides ? 'Menyimpan...' : 'Simpan Q1–Q21 ke Cloud'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedQuarter}
+                  onClick={openCreateGuideForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Tambah Kamus Baru
+                </button>
+              </div>
+            </div>
+
+            {!selectedQuarter && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+                Buat atau pilih periode triwulan aktif terlebih dahulu untuk menambah atau mengedit kamus ke database Cloud.
+              </div>
+            )}
+
+            <div className="relative max-w-md">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={guideSearch}
+                onChange={(e) => setGuideSearch(e.target.value)}
+                placeholder="Cari kode (Q1–Q21), blok kuesioner, rule, atau instruksi..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/20 focus:border-[#0284C7]"
+              />
+            </div>
+          </section>
+
+          {/* Inline Add / Edit Form */}
+          {guideFormOpen && (
+            <section
+              ref={guideFormRef}
+              className="rounded-2xl border-2 border-[#0284C7]/70 dark:border-sky-500/70 bg-white dark:bg-[#0D1826] p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {editingGuideCode
+                      ? `Edit Kamus Anomali ${editingGuideCode}`
+                      : 'Tambah Kamus Anomali Baru'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Perubahan akan langsung muncul pada popup pemeriksaan PML di {selectedQuarter?.label}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuideFormOpen(false);
+                    setEditingGuideCode(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Tutup form"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                <div className="md:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Kode Anomali <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    disabled={Boolean(editingGuideCode)}
+                    value={guideCodeInput}
+                    onChange={(e) => setGuideCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Contoh: Q22"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs font-semibold text-slate-900 dark:text-slate-100 uppercase disabled:opacity-60"
+                  />
+                </div>
+
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Kategori / Blok Kuesioner
+                  </label>
+                  <input
+                    type="text"
+                    value={guideCategoryInput}
+                    onChange={(e) => setGuideCategoryInput(e.target.value)}
+                    placeholder="Contoh: Blok IV.2.A · Konsumsi Makanan"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-5 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Rule / Logika Validasi (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={guideRuleInput}
+                    onChange={(e) => setGuideRuleInput(e.target.value)}
+                    placeholder="Contoh: R405 > 0 dan R406a = 0"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-6 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Keterangan Anomali <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={guideExplanationInput}
+                    onChange={(e) => setGuideExplanationInput(e.target.value)}
+                    placeholder="Jelaskan arti anomali dan rincian kuesioner VSERUTI26.INTI yang terkait..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 resize-y"
+                  />
+                </div>
+
+                <div className="md:col-span-6 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Instruksi Perbaikan Petugas <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={guideInstructionInput}
+                    onChange={(e) => setGuideInstructionInput(e.target.value)}
+                    placeholder="Tuliskan langkah pemeriksaan, konfirmasi lapangan, perbaikan, atau syarat pemberian catatan..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 resize-y"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={guideSaving}
+                  onClick={() => {
+                    setGuideFormOpen(false);
+                    setEditingGuideCode(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    guideSaving ||
+                    !guideCodeInput.trim() ||
+                    !guideExplanationInput.trim() ||
+                    !guideInstructionInput.trim()
+                  }
+                  onClick={() => void handleSaveGuideForm()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {guideSaving ? 'Menyimpan...' : 'Simpan ke Database'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Dictionary List */}
+          <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+            {filteredEffectiveGuides.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                Tidak ada kamus anomali yang cocok dengan kata kunci pencarian Anda.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredEffectiveGuides.map((g) => {
+                  const parsed = parseGuideExplanation(g.anomalyExplanation);
+                  const isCloudSaved = !g.id.startsWith('builtin_');
+                  return (
+                    <div
+                      key={g.id}
+                      className="p-4 sm:p-5 hover:bg-sky-50/35 dark:hover:bg-slate-800/30 transition-colors space-y-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-[#EFF9FF] dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 font-data text-xs font-bold text-[#0284C7] dark:text-sky-300">
+                            {g.anomalyCode}
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {g.anomalyCategory}
+                          </span>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-medium ${
+                              isCloudSaved
+                                ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {isCloudSaved ? 'Tersimpan di Cloud' : 'Bawaan SERUTI 2026'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={!selectedQuarter}
+                            onClick={() => openEditGuideForm(g)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:bg-[#0284C7] hover:text-white hover:border-[#0284C7] disabled:opacity-45 text-[#0369A1] dark:text-sky-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                          {isCloudSaved && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteGuideItem(g)}
+                              title="Hapus dari database triwulan"
+                              className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {parsed.validationRule && (
+                        <div className="rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-[#08101A] px-3 py-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#0369A1] dark:text-sky-400 mr-2">
+                            Rule Validasi:
+                          </span>
+                          <code className="font-data text-[11.5px] font-medium text-slate-800 dark:text-slate-200 break-words">
+                            {parsed.validationRule}
+                          </code>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-0.5">
+                        <div className="space-y-0.5">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            Keterangan Anomali
+                          </span>
+                          <p className="text-slate-800 dark:text-slate-200 leading-relaxed">
+                            {parsed.explanation}
+                          </p>
+                        </div>
+                        <div className="space-y-0.5">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            Instruksi Perbaikan Petugas
+                          </span>
+                          <p className="text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                            {g.repairInstruction}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SECTION 2: QUARTER MANAGEMENT */}
+      {section === 'quarters' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <section className="lg:col-span-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-6 space-y-5 self-start">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Buka Periode Triwulan Baru
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Setiap triwulan memiliki ruang data terpisah untuk penggunaan berkelanjutan.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Tahun
+                </label>
+                <input
+                  type="number"
+                  min={2020}
+                  max={2100}
+                  value={newYear}
+                  onChange={(e) => setNewYear(Number(e.target.value) || new Date().getFullYear())}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Triwulan
+                </label>
+                <RoundedSelect
+                  value={newQuarterCode}
+                  onChange={(val) => setNewQuarterCode(val as QuarterCode)}
+                  ariaLabel="Pilih triwulan"
+                  options={[
+                    { value: 'I', label: 'Triwulan I' },
+                    { value: 'II', label: 'Triwulan II' },
+                    { value: 'III', label: 'Triwulan III' },
+                    { value: 'IV', label: 'Triwulan IV' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={makeActiveOnCreate}
+                onChange={(e) => setMakeActiveOnCreate(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
+              />
+              Tetapkan langsung sebagai kegiatan Triwulan Aktif
+            </label>
+
+            <button
+              type="button"
+              disabled={quarterBusy}
+              onClick={handleCreateQuarter}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {quarterBusy ? 'Menyimpan...' : `Buat Triwulan ${newQuarterCode} ${newYear}`}
+            </button>
+          </section>
+
+          <section className="lg:col-span-7 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Daftar Periode Triwulan ({quarters.length})
+              </h2>
+            </div>
+            {quarters.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada periode triwulan yang dibuat.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {quarters.map((q) => (
+                  <div
+                    key={q.id}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                          {q.label}
+                        </span>
+                        <span className="font-data text-xs text-slate-500 dark:text-slate-400">
+                          · {q.id} · v{q.dataVersion}
+                        </span>
+                        {q.isActive && (
+                          <span className="text-xs font-semibold text-[#0284C7] dark:text-sky-400">
+                            · Aktif
+                          </span>
+                        )}
+                        {q.isLocked && (
+                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                            · Terkunci
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-data text-xs text-slate-500 dark:text-slate-400">
+                        {q.anomalyCount} anomali · {q.allocationCount} alokasi · {q.guideCount} panduan
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {q.lastAdminAction} ({q.lastAdminUpdateBy})
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!q.isActive && (
+                        <button
+                          type="button"
+                          disabled={quarterBusy}
+                          onClick={() => void handleActivateQuarter(q)}
+                          className="px-3 py-1.5 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-sky-300 text-xs font-semibold cursor-pointer"
+                        >
+                          Jadikan Aktif
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={quarterBusy}
+                        onClick={() => void handleToggleLock(q)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        {q.isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {q.isLocked ? 'Buka Kunci' : 'Kunci Input'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SECTION 3: GOOGLE EMAIL ALLOWLIST & 3-ROLE ACCESS CONTROL (Admin / PML / Supervisor) */}
+      {section === 'users' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Single Email Registration Card */}
+            <section className="lg:col-span-7 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Daftarkan Email Google Baru
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Hanya email terdaftar yang dapat login via Google. Akun <strong>PML</strong> otomatis tersaring ke alokasi miliknya dan hanya bisa mengedit anomalinya sendiri.
+                  </p>
+                </div>
+                <MailPlus className="w-4 h-4 text-[#0284C7] dark:text-sky-400 shrink-0" />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Email Google
+                  </label>
+                  <input
+                    type="email"
+                    value={newEmailInput}
+                    onChange={(e) => setNewEmailInput(e.target.value)}
+                    placeholder="nama.pml@gmail.com"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="sm:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Peran Akses
+                  </label>
+                  <RoundedSelect
+                    value={newRoleInput}
+                    onChange={(val) => setNewRoleInput(val as UserRole)}
+                    ariaLabel="Pilih peran akses"
+                    options={[
+                      { value: 'pml', label: 'PML' },
+                      { value: 'supervisor', label: 'Supervisor' },
+                      { value: 'admin', label: 'Admin' },
+                    ]}
+                  />
+                </div>
+
+                <div className="sm:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Nama PML {newRoleInput === 'pml' ? '(Wajib)' : '(Opsional)'}
+                  </label>
+                  <input
+                    type="text"
+                    list="known-pmls-list"
+                    disabled={newRoleInput !== 'pml'}
+                    value={newRoleInput === 'pml' ? newOfficerInput : ''}
+                    onChange={(e) => setNewOfficerInput(e.target.value)}
+                    placeholder={
+                      newRoleInput === 'pml'
+                        ? 'Pilih / ketik nama PML...'
+                        : 'Tidak diperlukan'
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium">
+                    PML: Edit milik sendiri, lihat semua
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-medium">
+                    Supervisor: Hanya lihat
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={addingEmail || !newEmailInput.trim()}
+                  onClick={() => void handleAddAllowedEmail()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {addingEmail ? 'Mendaftarkan...' : 'Daftarkan Email'}
+                </button>
+              </div>
+            </section>
+
+            {/* Bulk Import Emails via Excel/CSV */}
+            <section className="lg:col-span-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-5 space-y-3.5">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Import Massal Email (Excel / CSV)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Daftarkan puluhan email PML & Supervisor sekaligus lewat template resmi.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadUploadTemplate('emails', 'xlsx');
+                    void showToast('success', 'Template registrasi email .xlsx diunduh.');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 text-[#0369A1] dark:text-sky-300 text-xs font-semibold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template .xlsx
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadTemplateCsv('emails')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template .csv
+                </button>
+                <input
+                  ref={emailFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(e) => void handleSelectBulkEmailFile(e.target.files?.[0])}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => emailFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Pilih File Email
+                </button>
+              </div>
+
+              {bulkEmailPreview && (
+                <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white truncate">
+                      {bulkEmailPreview.fileName}
+                    </span>
+                    <span className="font-data text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                      {bulkEmailPreview.validRows.length} valid
+                      {bulkEmailPreview.invalidRows.length > 0
+                        ? ` · ${bulkEmailPreview.invalidRows.length} error`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkEmailPreview(null);
+                        if (emailFileInputRef.current) emailFileInputRef.current.value = '';
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importingEmails || bulkEmailPreview.validRows.length === 0}
+                      onClick={() => void handleCommitBulkEmails()}
+                      className="px-3 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {importingEmails
+                        ? 'Menyimpan...'
+                        : `Simpan ${bulkEmailPreview.validRows.length} Email`}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Registered Emails Table */}
+          <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Daftar Email Terverifikasi ({allowedEmails.length})
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Halaman Admin hanya muncul untuk peran <strong>Admin</strong>. PML & Supervisor tidak akan melihat tab Halaman Admin.
+                </p>
+              </div>
+              <Shield className="w-4 h-4 text-[#0284C7] dark:text-sky-400 shrink-0" />
+            </div>
+
+            {emailsLoading ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                Memuat daftar email terdaftar...
+              </div>
+            ) : allowedEmails.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada email tambahan yang didaftarkan. Gunakan formulir di atas untuk mendaftarkan PML atau Supervisor.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                      <th className="py-3 px-4">Email Google</th>
+                      <th className="py-3 px-4 w-52">Peran</th>
+                      <th className="py-3 px-4">Mapping Nama PML (Alokasi)</th>
+                      <th className="py-3 px-4 text-center">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {allowedEmails.map((entry) => {
+                      const draft = emailDrafts[entry.id] || {
+                        role: entry.role,
+                        officerName: entry.officerName || '',
+                      };
+                      const isBootstrap =
+                        entry.id === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+                      return (
+                        <tr key={entry.id}>
+                          <td className="py-3 px-4">
+                            <div className="font-data font-medium text-slate-900 dark:text-slate-100">
+                              {entry.email}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {isBootstrap
+                                ? 'Admin Utama (Dilindungi)'
+                                : getRoleLabel(entry.role)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <RoundedSelect
+                              disabled={isBootstrap}
+                              value={draft.role}
+                              onChange={(val) =>
+                                setEmailDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.id]: {
+                                    ...draft,
+                                    role: val as UserRole,
+                                  },
+                                }))
+                              }
+                              ariaLabel="Peran email"
+                              options={[
+                                { value: 'pml', label: 'PML' },
+                                { value: 'supervisor', label: 'Supervisor (Hanya Lihat)' },
+                                { value: 'admin', label: 'Admin' },
+                              ]}
+                            />
+                          </td>
+                          <td className="py-3 px-4">
+                            <input
+                              type="text"
+                              list="known-pmls-list"
+                              disabled={draft.role !== 'pml'}
+                              value={draft.role === 'pml' ? draft.officerName : ''}
+                              onChange={(e) =>
+                                setEmailDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.id]: {
+                                    ...draft,
+                                    officerName: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder={
+                                draft.role === 'pml'
+                                  ? 'Pilih / ketik nama PML...'
+                                  : 'Tidak perlu mapping'
+                              }
+                              className="w-full max-w-xs px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 disabled:opacity-45"
+                            />
+                          </td>
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {!isBootstrap && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveAllowedEmailRow(entry)}
+                                    className="px-3 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Simpan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteAllowedEmail(entry)}
+                                    title="Cabut akses email"
+                                    className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <datalist id="known-pmls-list">
+              {knownPmlNames.map((n) => (
+                <option key={n} value={n} />
+              ))}
+            </datalist>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
