@@ -422,11 +422,12 @@ export default function App() {
               type="button"
               onClick={() => void loadWorkspace(selectedQuarterId || undefined)}
               disabled={loadingData}
-              title="Muat ulang data terbaru"
-              aria-label="Muat ulang data terbaru"
-              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#132235] hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+              title="Sync Data Server"
+              aria-label="Sync Data Server"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#132235] hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 text-[#0284C7] dark:text-sky-400 ${loadingData ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Sync Data Server</span>
             </button>
 
             <button

@@ -80,7 +80,7 @@ export function VerityLogo({
           </span>
           {showTagline && (
             <span className="text-[10px] sm:text-[11px] italic font-normal text-slate-500 dark:text-slate-400 mt-1 truncate max-w-[220px] sm:max-w-[340px] md:max-w-none">
-              &ldquo;Data Anomali Bikin Darah Tinggi? Ngadem Dulu di Es Serut-I&rdquo;
+              Data Anomali Bikin Darah Tinggi? Ngadem Dulu di Es Serut-I
             </span>
           )}
         </span>

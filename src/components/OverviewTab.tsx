@@ -126,7 +126,16 @@ export function OverviewTab({
   const anomalyCodeBreakdown = useMemo(() => {
     const map = new Map<
       string,
-      { code: string; category: string; total: number; selesai: number; belum: number; pct: number }
+      {
+        code: string;
+        category: string;
+        total: number;
+        diperbaiki: number;
+        dibiarkan: number;
+        selesai: number;
+        belum: number;
+        pct: number;
+      }
     >();
     for (const a of anomalies) {
       const key = (a.anomalyCode || 'LAINNYA').toUpperCase();
@@ -135,13 +144,22 @@ export function OverviewTab({
         code: key,
         category: guide?.anomalyCategory || a.anomalyCategory || 'Validasi SERUTI',
         total: 0,
+        diperbaiki: 0,
+        dibiarkan: 0,
         selesai: 0,
         belum: 0,
         pct: 0,
       };
       item.total += 1;
-      if (a.status === 'belum_diperiksa') item.belum += 1;
-      else item.selesai += 1;
+      if (a.status === 'diperbaiki') {
+        item.diperbaiki += 1;
+        item.selesai += 1;
+      } else if (a.status === 'dibiarkan') {
+        item.dibiarkan += 1;
+        item.selesai += 1;
+      } else {
+        item.belum += 1;
+      }
       map.set(key, item);
     }
     return Array.from(map.values())
@@ -420,7 +438,8 @@ export function OverviewTab({
             <div className="h-56 flex items-end justify-around gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2">
               {officerRows.slice(0, 8).map((row) => {
                 const totalHeightPct = Math.max(22, Math.round((row.total / maxOfficerTotal) * 100));
-                const doneShare = row.total > 0 ? (row.selesai / row.total) * 100 : 0;
+                const fixedShare = row.total > 0 ? (row.diperbaiki / row.total) * 100 : 0;
+                const keptShare = row.total > 0 ? (row.dibiarkan / row.total) * 100 : 0;
                 const pendingShare = row.total > 0 ? (row.belum / row.total) * 100 : 0;
 
                 return (
@@ -432,7 +451,7 @@ export function OverviewTab({
                         officerGroupBy === 'pml' ? { pml: row.name } : { pcl: row.name }
                       )
                     }
-                    title={`${row.name} · Sudah Dikerjakan: ${row.selesai} (${row.pct.toFixed(1)}%) · Belum Dikerjakan: ${row.belum} (${(100 - row.pct).toFixed(1)}%)`}
+                    title={`${row.name} · Diperbaiki: ${row.diperbaiki} · Dibiarkan: ${row.dibiarkan} · Belum Dikerjakan: ${row.belum} (Capaian ${row.pct.toFixed(1)}%)`}
                     className="flex-1 max-w-[72px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
                   >
                     <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300">
@@ -442,24 +461,36 @@ export function OverviewTab({
                       className="w-full max-w-[44px] rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity"
                       style={{ height: `${totalHeightPct}%` }}
                     >
-                      {doneShare > 0 && (
+                      {fixedShare > 0 && (
                         <div
-                          className="w-full bg-[#0284C7] dark:bg-sky-500 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${doneShare}%` }}
+                          className="w-full bg-emerald-500 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
+                          style={{ height: `${fixedShare}%` }}
                         >
-                          {doneShare >= 16 && (
+                          {fixedShare >= 14 && (
                             <span className="font-data text-[10px] font-bold text-white leading-none">
-                              {row.selesai}
+                              {row.diperbaiki}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {keptShare > 0 && (
+                        <div
+                          className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
+                          style={{ height: `${keptShare}%` }}
+                        >
+                          {keptShare >= 14 && (
+                            <span className="font-data text-[10px] font-bold text-amber-950 leading-none">
+                              {row.dibiarkan}
                             </span>
                           )}
                         </div>
                       )}
                       {pendingShare > 0 && (
                         <div
-                          className="w-full bg-rose-400 dark:bg-rose-500 flex items-center justify-center overflow-hidden"
+                          className="w-full bg-slate-400 dark:bg-slate-600 flex items-center justify-center overflow-hidden"
                           style={{ height: `${pendingShare}%` }}
                         >
-                          {pendingShare >= 16 && (
+                          {pendingShare >= 14 && (
                             <span className="font-data text-[10px] font-bold text-white leading-none">
                               {row.belum}
                             </span>
@@ -484,13 +515,17 @@ export function OverviewTab({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-sky-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#0284C7] dark:bg-sky-500" />
-              Sudah Dikerjakan
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+              Diperbaiki
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-rose-400 dark:bg-rose-500" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+              Dibiarkan
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 dark:bg-slate-500" />
               Belum Dikerjakan
             </span>
           </div>
@@ -511,7 +546,8 @@ export function OverviewTab({
             <div className="h-56 flex items-end justify-around gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
               {anomalyCodeBreakdown.map((item) => {
                 const totalHeightPct = Math.max(22, Math.round((item.total / maxCodeTotal) * 100));
-                const doneShare = item.total > 0 ? (item.selesai / item.total) * 100 : 0;
+                const fixedShare = item.total > 0 ? (item.diperbaiki / item.total) * 100 : 0;
+                const keptShare = item.total > 0 ? (item.dibiarkan / item.total) * 100 : 0;
                 const pendingShare = item.total > 0 ? (item.belum / item.total) * 100 : 0;
 
                 return (
@@ -519,7 +555,7 @@ export function OverviewTab({
                     key={item.code}
                     type="button"
                     onClick={() => onJumpToWorkbench({ anomalyCode: item.code })}
-                    title={`${item.code} (${item.category}) · Sudah Dikerjakan: ${item.selesai} (${item.pct.toFixed(1)}%) · Belum Dikerjakan: ${item.belum} (${(100 - item.pct).toFixed(1)}%)`}
+                    title={`${item.code} (${item.category}) · Diperbaiki: ${item.diperbaiki} · Dibiarkan: ${item.dibiarkan} · Belum Dikerjakan: ${item.belum} (Capaian ${item.pct.toFixed(1)}%)`}
                     className="flex-1 max-w-[68px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
                   >
                     <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300">
@@ -529,24 +565,36 @@ export function OverviewTab({
                       className="w-full max-w-[42px] rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity"
                       style={{ height: `${totalHeightPct}%` }}
                     >
-                      {doneShare > 0 && (
+                      {fixedShare > 0 && (
                         <div
-                          className="w-full bg-[#0284C7] dark:bg-sky-500 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${doneShare}%` }}
+                          className="w-full bg-emerald-500 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
+                          style={{ height: `${fixedShare}%` }}
                         >
-                          {doneShare >= 16 && (
+                          {fixedShare >= 14 && (
                             <span className="font-data text-[10px] font-bold text-white leading-none">
-                              {item.selesai}
+                              {item.diperbaiki}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {keptShare > 0 && (
+                        <div
+                          className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
+                          style={{ height: `${keptShare}%` }}
+                        >
+                          {keptShare >= 14 && (
+                            <span className="font-data text-[10px] font-bold text-amber-950 leading-none">
+                              {item.dibiarkan}
                             </span>
                           )}
                         </div>
                       )}
                       {pendingShare > 0 && (
                         <div
-                          className="w-full bg-rose-400 dark:bg-rose-500 flex items-center justify-center overflow-hidden"
+                          className="w-full bg-slate-400 dark:bg-slate-600 flex items-center justify-center overflow-hidden"
                           style={{ height: `${pendingShare}%` }}
                         >
-                          {pendingShare >= 16 && (
+                          {pendingShare >= 14 && (
                             <span className="font-data text-[10px] font-bold text-white leading-none">
                               {item.belum}
                             </span>
@@ -571,13 +619,17 @@ export function OverviewTab({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-sky-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#0284C7] dark:bg-sky-500" />
-              Sudah Dikerjakan
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+              Diperbaiki
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-rose-400 dark:bg-rose-500" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+              Dibiarkan
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 dark:bg-slate-500" />
               Belum Dikerjakan
             </span>
           </div>
