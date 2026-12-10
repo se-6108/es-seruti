@@ -50,7 +50,7 @@ import {
   upsertAllowedEmail,
   upsertAnomalyGuide,
 } from '../lib/serutiService';
-import { promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
+import { escapeHtml, promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   getRoleLabel,
@@ -288,9 +288,9 @@ export function AdminTab({
       icon: uploadMode === 'replace' ? 'warning' : 'question',
       title: `Unggah ${kindLabel}?`,
       html: `<div class="text-left text-xs leading-relaxed space-y-2">
-        <p><strong>Periode:</strong> ${selectedQuarter.label}</p>
+        <p><strong>Periode:</strong> ${escapeHtml(selectedQuarter.label)}</p>
         <p><strong>Baris valid:</strong> ${activePreview.validRows.length} baris (${activePreview.invalidRows.length} baris dilewati)</p>
-        <p><strong>Mode:</strong> ${modeDesc}</p>
+        <p><strong>Mode:</strong> ${escapeHtml(modeDesc)}</p>
         <p class="opacity-75">Setelah selesai, versi data naik ke <strong>v${selectedQuarter.dataVersion + 1}</strong> dan seluruh perangkat petugas akan diminta memuat ulang data agar tetap sinkron.</p>
       </div>`,
       showCancelButton: true,
@@ -680,7 +680,7 @@ export function AdminTab({
       icon: 'question',
       title: 'Simpan Kamus Resmi Q1–Q21 ke Database?',
       html: `<div class="text-left text-xs leading-relaxed space-y-2">
-        <p>Aksi ini akan menyimpan seluruh <strong>21 kamus resmi SERUTI 2026 (Q1–Q21)</strong> beserta logika validasi dan referensi Kuesioner VSERUTI26.INTI ke database Cloud untuk <strong>${selectedQuarter.label}</strong>.</p>
+        <p>Aksi ini akan menyimpan seluruh <strong>21 kamus resmi SERUTI 2026 (Q1–Q21)</strong> beserta logika validasi dan referensi Kuesioner VSERUTI26.INTI ke database Cloud untuk <strong>${escapeHtml(selectedQuarter.label)}</strong>.</p>
         <p class="opacity-75">Kode kustom tambahan Anda (mis. Q22) tetap aman karena menggunakan mode <strong>Gabung / Merge</strong>.</p>
       </div>`,
       showCancelButton: true,

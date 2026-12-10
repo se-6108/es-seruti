@@ -26,7 +26,7 @@ import {
   subscribeQuarterSentinel,
   UnregisteredEmailError,
 } from './lib/serutiService';
-import { showToast, veritySwal } from './lib/swal';
+import { escapeHtml, showToast, veritySwal } from './lib/swal';
 import {
   getRoleLabel,
   type AnomalyGuide,
@@ -250,8 +250,8 @@ export default function App() {
       icon: 'info',
       title: 'Admin Memperbarui Data Triwulan',
       html: `<div class="text-left text-xs leading-relaxed space-y-2">
-        <p><strong>${selectedQuarter.label}</strong> baru saja diperbarui ke versi <span class="font-data font-semibold">v${selectedQuarter.dataVersion}</span>.</p>
-        <p class="opacity-80">Perubahan: ${selectedQuarter.lastAdminAction} (oleh ${selectedQuarter.lastAdminUpdateBy})</p>
+        <p><strong>${escapeHtml(selectedQuarter.label)}</strong> baru saja diperbarui ke versi <span class="font-data font-semibold">v${selectedQuarter.dataVersion}</span>.</p>
+        <p class="opacity-80">Perubahan: ${escapeHtml(selectedQuarter.lastAdminAction)} (oleh ${escapeHtml(selectedQuarter.lastAdminUpdateBy)})</p>
         <p>Muat ulang data sekarang agar daftar anomali, alokasi petugas, dan panduan perbaikan Anda tetap sinkron.</p>
       </div>`,
       confirmButtonText: 'Muat Ulang Data Sekarang',

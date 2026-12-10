@@ -26,6 +26,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Never publish local chat attachments into production dist/ bundles.
+          const distChatAttachments = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distChatAttachments)) {
+            fs.rmSync(distChatAttachments, {recursive: true, force: true});
+          }
         },
       },
     ],
