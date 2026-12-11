@@ -120,6 +120,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
     if (!isSupabaseConfigured) {
       setAuthReady(true);
       return;
@@ -682,137 +696,142 @@ export default function App() {
             })}
           </nav>
         </div>
+      </header>
 
-        {/* Mobile Sidebar Drawer Navigation (Includes Account Profile & Sign Out) */}
-        {mobileMenuOpen && (
-          <div className="md:hidden fixed inset-0 z-50 flex">
-            <button
-              type="button"
-              aria-label="Tutup menu navigasi"
-              onClick={() => setMobileMenuOpen(false)}
-              className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] cursor-pointer"
-            />
-            <aside className="relative z-10 w-[82%] max-w-[300px] h-full bg-white dark:bg-[#0D1826] border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col justify-between p-4 overflow-y-auto">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <VerityLogo size="sm" />
-                  <button
-                    type="button"
-                    onClick={() => setMobileMenuOpen(false)}
-                    aria-label="Tutup sidebar"
-                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Account Profile Card inside Mobile Sidebar */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#09121F] p-3 space-y-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-9 h-9 rounded-xl bg-[#0284C7] text-white text-xs font-bold inline-flex items-center justify-center shrink-0">
-                      {userInitials}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {userProfile.displayName}
-                      </p>
-                      <p className="font-data text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {userProfile.email}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold ${roleBadgeClass}`}
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      {getRoleLabel(userProfile.role)}
-                    </span>
-                    {userProfile.officerName && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-full">
-                        {userProfile.officerName}
-                      </span>
-                    )}
-                  </div>
-                  {selectedQuarter && (
-                    <p className="font-data text-[10.5px] text-slate-400">
-                      Data v{loadedVersion ?? selectedQuarter.dataVersion}
-                      {lastSyncedAt
-                        ? ` · Sync ${lastSyncedAt.toLocaleTimeString('id-ID', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}`
-                        : ''}
-                    </p>
-                  )}
-                </div>
-
-                {quarters.length > 0 && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
-                      Periode Triwulan
-                    </span>
-                    <RoundedSelect
-                      value={selectedQuarterId}
-                      onChange={(val) => {
-                        void handleSwitchQuarter(val);
-                        setMobileMenuOpen(false);
-                      }}
-                      options={quarterOptions}
-                      ariaLabel="Pilih periode triwulan"
-                    />
-                  </div>
-                )}
-
-                <nav aria-label="Menu Mobile" className="space-y-1">
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
-                    Navigasi
-                  </span>
-                  <div className="flex flex-col gap-1 pt-0.5">
-                    {visibleNavItems.map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab(item.key);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                          activeTab === item.key
-                            ? 'bg-[#0284C7] text-white'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span>{item.label}</span>
-                        {item.key === 'workbench' && anomalies.length > 0 && (
-                          <span
-                            className={`font-data text-[11px] ${
-                              activeTab === item.key ? 'text-sky-100' : 'text-slate-400'
-                            }`}
-                          >
-                            {selesaiCount}/{anomalies.length}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </nav>
-              </div>
-
-              <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
+      {/* Top-Level Mobile Sidebar Drawer (Outside <header> so backdrop-blur never clips fixed height) */}
+      {mobileMenuOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi dan profil akun"
+          className="md:hidden fixed inset-0 z-50 h-[100dvh] flex"
+        >
+          <button
+            type="button"
+            aria-label="Tutup menu navigasi"
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[1px] cursor-pointer"
+          />
+          <aside className="relative z-10 w-[84%] max-w-[310px] h-[100dvh] bg-white dark:bg-[#0D1826] border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col justify-between p-4 overflow-y-auto es-animate-drawer">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                <VerityLogo size="sm" />
                 <button
                   type="button"
-                  onClick={handleSignOut}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Tutup sidebar"
+                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Keluar Akun
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </aside>
-          </div>
-        )}
-      </header>
+
+              {/* Account Profile Card inside Mobile Sidebar */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#09121F] p-3 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-xl bg-[#0284C7] text-white text-xs font-bold inline-flex items-center justify-center shrink-0">
+                    {userInitials}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      {userProfile.displayName}
+                    </p>
+                    <p className="font-data text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {userProfile.email}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold ${roleBadgeClass}`}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    {getRoleLabel(userProfile.role)}
+                  </span>
+                  {userProfile.officerName && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-full">
+                      {userProfile.officerName}
+                    </span>
+                  )}
+                </div>
+                {selectedQuarter && (
+                  <p className="font-data text-[10.5px] text-slate-400">
+                    Data v{loadedVersion ?? selectedQuarter.dataVersion}
+                    {lastSyncedAt
+                      ? ` · Sync ${lastSyncedAt.toLocaleTimeString('id-ID', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ''}
+                  </p>
+                )}
+              </div>
+
+              {quarters.length > 0 && (
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                    Periode Triwulan
+                  </span>
+                  <RoundedSelect
+                    value={selectedQuarterId}
+                    onChange={(val) => {
+                      void handleSwitchQuarter(val);
+                      setMobileMenuOpen(false);
+                    }}
+                    options={quarterOptions}
+                    ariaLabel="Pilih periode triwulan"
+                  />
+                </div>
+              )}
+
+              <nav aria-label="Menu Mobile" className="space-y-1">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                  Navigasi
+                </span>
+                <div className="flex flex-col gap-1 pt-0.5">
+                  {visibleNavItems.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.key);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                        activeTab === item.key
+                          ? 'bg-[#0284C7] text-white'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {item.key === 'workbench' && anomalies.length > 0 && (
+                        <span
+                          className={`font-data text-[11px] ${
+                            activeTab === item.key ? 'text-sky-100' : 'text-slate-400'
+                          }`}
+                        >
+                          {selesaiCount}/{anomalies.length}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </nav>
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar Akun
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
       {/* Admin Reload Guard Banner */}
       {hasAdminUpdate && selectedQuarter && (
@@ -881,6 +900,12 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#0D1826]/70">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+          BPS Kabupaten Kapuas Hulu &copy; 2026
+        </div>
+      </footer>
     </div>
   );
 }

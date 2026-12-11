@@ -153,13 +153,78 @@
   animation: es-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes es-drawer-slide-in {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+@keyframes es-fade-up {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+}
+
+@keyframes es-shimmer-sweep {
+  0%,
+  62% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(280%) skewX(-18deg);
+  }
+}
+
+@keyframes es-arrow-nudge {
+  0%,
+  100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+}
+
+.es-animate-drawer {
+  animation: es-drawer-slide-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.es-animate-fade-up {
+  animation: es-fade-up 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.es-animate-fade-up-delay {
+  animation: es-fade-up 520ms cubic-bezier(0.16, 1, 0.3, 1) 90ms both;
+}
+
+.es-animate-shimmer {
+  animation: es-shimmer-sweep 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.es-animate-arrow {
+  animation: es-arrow-nudge 1.7s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .es-animate-bowl,
   .es-animate-flake-a,
   .es-animate-flake-b,
   .es-animate-flake-c,
   .es-animate-ring,
-  .es-animate-progress {
+  .es-animate-progress,
+  .es-animate-drawer,
+  .es-animate-fade-up,
+  .es-animate-fade-up-delay,
+  .es-animate-shimmer,
+  .es-animate-arrow {
     animation: none !important;
   }
 }

@@ -546,7 +546,8 @@ export function OverviewTab({
                 Grafik Batang Progres Petugas (100%)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Proporsi 100% tiap petugas · capaian di atas &amp; jumlah kasus di dalam segmen
+                Proporsi 100% seluruh {officerRows.length} {officerGroupBy.toUpperCase()} · capaian di atas &amp; jumlah kasus di dalam segmen
+                {officerRows.length > 7 ? ' · geser ke samping' : ''}
               </p>
             </div>
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
@@ -575,9 +576,9 @@ export function OverviewTab({
             </div>
           </div>
 
-          <div className="pt-2 pb-1 px-1">
-            <div className="h-60 flex items-end justify-around gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2">
-              {officerRows.slice(0, 8).map((row) => {
+          <div className="overflow-x-auto pb-2 pt-2 -mx-1 px-1">
+            <div className="inline-flex min-w-full items-end justify-around gap-1.5 sm:gap-2">
+              {officerRows.map((row) => {
                 const fixedShare = row.total > 0 ? (row.diperbaiki / row.total) * 100 : 0;
                 const keptShare = row.total > 0 ? (row.dibiarkan / row.total) * 100 : 0;
                 const pendingShare = row.total > 0 ? (row.belum / row.total) * 100 : 0;
@@ -592,63 +593,62 @@ export function OverviewTab({
                       )
                     }
                     title={`${row.name} (Total: ${row.total}) · Diperbaiki: ${row.diperbaiki} · Dibiarkan: ${row.dibiarkan} · Belum Dikerjakan: ${row.belum} (Capaian ${row.pct.toFixed(1)}%)`}
-                    className="flex-1 max-w-[72px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
+                    className="w-[74px] sm:w-[82px] shrink-0 flex flex-col items-center group cursor-pointer"
                   >
-                    <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300 shrink-0">
+                    <span className="h-4 mb-1.5 font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300 leading-none">
                       {row.pct.toFixed(0)}%
                     </span>
-                    <div className="w-full max-w-[44px] flex-1 rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 ring-1 ring-inset ring-slate-300/60 dark:ring-slate-700/70 group-hover:opacity-90 transition-opacity">
-                      {fixedShare > 0 && (
-                        <div
-                          className="w-full bg-emerald-600 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${fixedShare}%` }}
-                        >
-                          {fixedShare >= 10 && (
-                            <span className="font-data text-[10.5px] font-bold text-white leading-none">
-                              {row.diperbaiki}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {keptShare > 0 && (
-                        <div
-                          className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${keptShare}%` }}
-                        >
-                          {keptShare >= 10 && (
-                            <span className="font-data text-[10.5px] font-bold text-amber-950 leading-none">
-                              {row.dibiarkan}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {pendingShare > 0 && (
-                        <div
-                          className="w-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${pendingShare}%` }}
-                        >
-                          {pendingShare >= 10 && (
-                            <span className="font-data text-[10.5px] font-bold text-slate-800 dark:text-slate-100 leading-none">
-                              {row.belum}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                    <div className="w-full pb-2 border-b border-slate-200 dark:border-slate-800 flex justify-center">
+                      <div className="w-[42px] sm:w-[46px] h-52 rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 ring-1 ring-inset ring-slate-300/60 dark:ring-slate-700/70 group-hover:opacity-90 transition-opacity">
+                        {fixedShare > 0 && (
+                          <div
+                            className="w-full bg-emerald-600 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
+                            style={{ height: `${fixedShare}%` }}
+                          >
+                            {fixedShare >= 10 && (
+                              <span className="font-data text-[10.5px] font-bold text-white leading-none">
+                                {row.diperbaiki}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {keptShare > 0 && (
+                          <div
+                            className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
+                            style={{ height: `${keptShare}%` }}
+                          >
+                            {keptShare >= 10 && (
+                              <span className="font-data text-[10.5px] font-bold text-amber-950 leading-none">
+                                {row.dibiarkan}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {pendingShare > 0 && (
+                          <div
+                            className="w-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center overflow-hidden"
+                            style={{ height: `${pendingShare}%` }}
+                          >
+                            {pendingShare >= 10 && (
+                              <span className="font-data text-[10.5px] font-bold text-slate-800 dark:text-slate-100 leading-none">
+                                {row.belum}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2 w-full h-[28px] px-0.5 flex items-start justify-center overflow-hidden">
+                      <span
+                        className="text-[10px] sm:text-[10.5px] leading-[1.3] font-medium text-center text-slate-700 dark:text-slate-300 group-hover:text-[#0284C7] dark:group-hover:text-cyan-400 line-clamp-2 break-words transition-colors"
+                        title={row.name}
+                      >
+                        {row.name}
+                      </span>
                     </div>
                   </button>
                 );
               })}
-            </div>
-            <div className="flex items-start justify-around gap-2.5 pt-2">
-              {officerRows.slice(0, 8).map((row) => (
-                <span
-                  key={row.name}
-                  className="flex-1 max-w-[72px] text-[11px] font-medium text-center text-slate-700 dark:text-slate-300 truncate"
-                  title={row.name}
-                >
-                  {row.name.split(' ')[0]}
-                </span>
-              ))}
             </div>
           </div>
 
@@ -814,7 +814,147 @@ export function OverviewTab({
         </div>
       </section>
 
-      {/* Reference Table: Tabel Alokasi Petugas (NKS / Wilayah / SLS / PML / PCL) */}
+      {/* Officer Progress Table (ALL numbers centered!) */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Tabel Rekap Progres per Petugas ({officerGroupBy.toUpperCase()})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Klik baris petugas untuk memeriksa kasus yang belum dikerjakan
+            </p>
+          </div>
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
+            <button
+              type="button"
+              onClick={() => setOfficerGroupBy('pml')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                officerGroupBy === 'pml'
+                  ? 'bg-[#0284C7] text-white'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Per PML
+            </button>
+            <button
+              type="button"
+              onClick={() => setOfficerGroupBy('pcl')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                officerGroupBy === 'pcl'
+                  ? 'bg-[#0284C7] text-white'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Per PCL
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-[#09121F] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                <th className="py-3 px-5">Nama Petugas ({officerGroupBy.toUpperCase()})</th>
+                <th className="py-3 px-3 text-center">Capaian</th>
+                <th className="py-3 px-3 text-center">Diperbaiki</th>
+                <th className="py-3 px-3 text-center">Dibiarkan</th>
+                <th className="py-3 px-3 text-center">Belum Dikerjakan</th>
+                <th className="py-3 px-5 text-center w-48">Progres (%)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+              {officerRows.map((row) => (
+                <tr
+                  key={row.name}
+                  onClick={() =>
+                    onJumpToWorkbench(
+                      officerGroupBy === 'pml' ? { pml: row.name } : { pcl: row.name }
+                    )
+                  }
+                  className="hover:bg-sky-50/45 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                >
+                  <td className="py-3 px-5 font-medium text-slate-900 dark:text-slate-100">
+                    {row.name}
+                  </td>
+                  <td className="py-3 px-3 text-center">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/70 font-data font-semibold text-[#0369A1] dark:text-sky-300">
+                      {row.selesai}/{row.total}
+                    </span>
+                  </td>
+                  <td className="py-3 px-3 text-center font-data font-medium text-emerald-700 dark:text-emerald-400">
+                    {row.diperbaiki}
+                  </td>
+                  <td className="py-3 px-3 text-center font-data font-medium text-amber-700 dark:text-amber-400">
+                    {row.dibiarkan}
+                  </td>
+                  <td className="py-3 px-3 text-center font-data font-semibold text-rose-600 dark:text-rose-400">
+                    {row.belum}
+                  </td>
+                  <td className="py-3 px-5">
+                    <div className="flex items-center justify-center gap-3">
+                      <div className="flex-1 h-2 rounded-full bg-rose-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-[#0284C7] dark:bg-sky-500 rounded-full"
+                          style={{ width: `${row.pct}%` }}
+                        />
+                      </div>
+                      <span className="font-data font-semibold text-slate-700 dark:text-slate-300 w-10 text-center">
+                        {row.pct.toFixed(0)}%
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Kecamatan Progress Summary */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Progres per Kecamatan / Wilayah
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Klik wilayah untuk memfilter langsung di Tab Pemeriksaan
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5">
+          {kecamatanBreakdown.map((item) => {
+            const pct = item.total > 0 ? Math.round((item.selesai / item.total) * 100) : 0;
+            return (
+              <button
+                key={item.name}
+                type="button"
+                onClick={() => onJumpToWorkbench({ kecamatan: item.name })}
+                className="w-full text-left group space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200 group-hover:text-[#0284C7] dark:group-hover:text-cyan-400 truncate">
+                    {item.name}
+                  </span>
+                  <span className="font-data text-xs text-slate-600 dark:text-slate-400 shrink-0">
+                    <strong className="text-[#0369A1] dark:text-cyan-300">
+                      {item.selesai}/{item.total}
+                    </strong>{' '}
+                    ({pct}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-rose-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#0284C7] dark:bg-sky-500 rounded-full"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Reference Table: Tabel Alokasi Petugas (Placed Last After Officer & Kecamatan Progress) */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -962,146 +1102,6 @@ export function OverviewTab({
             )}
           </>
         )}
-      </section>
-
-      {/* Officer Progress Table (ALL numbers centered!) */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Tabel Rekap Progres per Petugas ({officerGroupBy.toUpperCase()})
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Klik baris petugas untuk memeriksa kasus yang belum dikerjakan
-            </p>
-          </div>
-          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
-            <button
-              type="button"
-              onClick={() => setOfficerGroupBy('pml')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                officerGroupBy === 'pml'
-                  ? 'bg-[#0284C7] text-white'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Per PML
-            </button>
-            <button
-              type="button"
-              onClick={() => setOfficerGroupBy('pcl')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                officerGroupBy === 'pcl'
-                  ? 'bg-[#0284C7] text-white'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Per PCL
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-[#09121F] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                <th className="py-3 px-5">Nama Petugas ({officerGroupBy.toUpperCase()})</th>
-                <th className="py-3 px-3 text-center">Capaian</th>
-                <th className="py-3 px-3 text-center">Diperbaiki</th>
-                <th className="py-3 px-3 text-center">Dibiarkan</th>
-                <th className="py-3 px-3 text-center">Belum Dikerjakan</th>
-                <th className="py-3 px-5 text-center w-48">Progres (%)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-              {officerRows.map((row) => (
-                <tr
-                  key={row.name}
-                  onClick={() =>
-                    onJumpToWorkbench(
-                      officerGroupBy === 'pml' ? { pml: row.name } : { pcl: row.name }
-                    )
-                  }
-                  className="hover:bg-sky-50/45 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
-                >
-                  <td className="py-3 px-5 font-medium text-slate-900 dark:text-slate-100">
-                    {row.name}
-                  </td>
-                  <td className="py-3 px-3 text-center">
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/70 font-data font-semibold text-[#0369A1] dark:text-sky-300">
-                      {row.selesai}/{row.total}
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 text-center font-data font-medium text-emerald-700 dark:text-emerald-400">
-                    {row.diperbaiki}
-                  </td>
-                  <td className="py-3 px-3 text-center font-data font-medium text-amber-700 dark:text-amber-400">
-                    {row.dibiarkan}
-                  </td>
-                  <td className="py-3 px-3 text-center font-data font-semibold text-rose-600 dark:text-rose-400">
-                    {row.belum}
-                  </td>
-                  <td className="py-3 px-5">
-                    <div className="flex items-center justify-center gap-3">
-                      <div className="flex-1 h-2 rounded-full bg-rose-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-[#0284C7] dark:bg-sky-500 rounded-full"
-                          style={{ width: `${row.pct}%` }}
-                        />
-                      </div>
-                      <span className="font-data font-semibold text-slate-700 dark:text-slate-300 w-10 text-center">
-                        {row.pct.toFixed(0)}%
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Kecamatan Progress Summary */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 space-y-4">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Progres per Kecamatan / Wilayah
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Klik wilayah untuk memfilter langsung di Tab Pemeriksaan
-          </p>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5">
-          {kecamatanBreakdown.map((item) => {
-            const pct = item.total > 0 ? Math.round((item.selesai / item.total) * 100) : 0;
-            return (
-              <button
-                key={item.name}
-                type="button"
-                onClick={() => onJumpToWorkbench({ kecamatan: item.name })}
-                className="w-full text-left group space-y-1.5 cursor-pointer"
-              >
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200 group-hover:text-[#0284C7] dark:group-hover:text-cyan-400 truncate">
-                    {item.name}
-                  </span>
-                  <span className="font-data text-xs text-slate-600 dark:text-slate-400 shrink-0">
-                    <strong className="text-[#0369A1] dark:text-cyan-300">
-                      {item.selesai}/{item.total}
-                    </strong>{' '}
-                    ({pct}%)
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-rose-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-[#0284C7] dark:bg-sky-500 rounded-full"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-              </button>
-            );
-          })}
-        </div>
       </section>
     </div>
   );
