@@ -2,33 +2,113 @@ import { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   FileCheck2,
   FileSpreadsheet,
   Info,
   Layers,
+  MapPin,
+  Search,
+  X,
 } from 'lucide-react';
 import type {
   AnomalyGuide,
   AnomalyRecord,
+  OfficerAllocation,
   QuarterPeriod,
 } from '../types/seruti';
 
 interface OverviewTabProps {
   quarter: QuarterPeriod | null;
   anomalies: AnomalyRecord[];
+  allocations: OfficerAllocation[];
   guides: AnomalyGuide[];
   loading: boolean;
   isAdmin: boolean;
   onJumpToWorkbench: (filters: {
     pml?: string;
     pcl?: string;
+    nks?: string;
     anomalyCode?: string;
     kecamatan?: string;
     status?: 'all' | 'belum_diperiksa' | 'diperbaiki' | 'dibiarkan';
   }) => void;
   onGoToAdmin: () => void;
+}
+
+const ANOMALY_PALETTE = [
+  {
+    bar: 'bg-sky-600 dark:bg-sky-500',
+    swatch: 'bg-sky-600 dark:bg-sky-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-indigo-600 dark:bg-indigo-500',
+    swatch: 'bg-indigo-600 dark:bg-indigo-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-emerald-600 dark:bg-emerald-500',
+    swatch: 'bg-emerald-600 dark:bg-emerald-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-amber-400 dark:bg-amber-400',
+    swatch: 'bg-amber-400 dark:bg-amber-400',
+    text: 'text-amber-950',
+  },
+  {
+    bar: 'bg-rose-600 dark:bg-rose-500',
+    swatch: 'bg-rose-600 dark:bg-rose-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-violet-600 dark:bg-violet-500',
+    swatch: 'bg-violet-600 dark:bg-violet-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-teal-600 dark:bg-teal-500',
+    swatch: 'bg-teal-600 dark:bg-teal-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-orange-500 dark:bg-orange-500',
+    swatch: 'bg-orange-500 dark:bg-orange-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-cyan-400 dark:bg-cyan-400',
+    swatch: 'bg-cyan-400 dark:bg-cyan-400',
+    text: 'text-cyan-950',
+  },
+  {
+    bar: 'bg-fuchsia-600 dark:bg-fuchsia-500',
+    swatch: 'bg-fuchsia-600 dark:bg-fuchsia-500',
+    text: 'text-white',
+  },
+  {
+    bar: 'bg-lime-400 dark:bg-lime-400',
+    swatch: 'bg-lime-400 dark:bg-lime-400',
+    text: 'text-lime-950',
+  },
+  {
+    bar: 'bg-slate-600 dark:bg-slate-500',
+    swatch: 'bg-slate-600 dark:bg-slate-500',
+    text: 'text-white',
+  },
+] as const;
+
+const ALLOC_PAGE_SIZE = 10;
+
+function normalizeNksKey(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(/^0+/, '');
+  return stripped || '0';
 }
 
 interface OfficerStats {
@@ -44,6 +124,7 @@ interface OfficerStats {
 export function OverviewTab({
   quarter,
   anomalies,
+  allocations,
   guides,
   loading,
   isAdmin,
@@ -51,6 +132,9 @@ export function OverviewTab({
   onGoToAdmin,
 }: OverviewTabProps) {
   const [officerGroupBy, setOfficerGroupBy] = useState<'pml' | 'pcl'>('pml');
+  const [hoveredCode, setHoveredCode] = useState<string | null>(null);
+  const [allocQuery, setAllocQuery] = useState('');
+  const [allocPage, setAllocPage] = useState(1);
 
   const guideMap = useMemo(
     () => new Map(guides.map((g) => [g.anomalyCode.toLowerCase(), g])),
@@ -123,53 +207,121 @@ export function OverviewTab({
       .sort((a, b) => b.belum - a.belum || b.total - a.total || a.name.localeCompare(b.name));
   }, [anomalies, officerGroupBy]);
 
-  const anomalyCodeBreakdown = useMemo(() => {
+  const anomalyCodeLegend = useMemo(() => {
     const map = new Map<
       string,
       {
         code: string;
         category: string;
         total: number;
-        diperbaiki: number;
-        dibiarkan: number;
-        selesai: number;
-        belum: number;
-        pct: number;
       }
     >();
     for (const a of anomalies) {
-      const key = (a.anomalyCode || 'LAINNYA').toUpperCase();
-      const guide = guideMap.get(key.toLowerCase());
-      const item = map.get(key) || {
-        code: key,
+      const code = (a.anomalyCode || 'LAINNYA').toUpperCase();
+      const guide = guideMap.get(code.toLowerCase());
+      const existing = map.get(code) || {
+        code,
         category: guide?.anomalyCategory || a.anomalyCategory || 'Validasi SERUTI',
         total: 0,
-        diperbaiki: 0,
-        dibiarkan: 0,
-        selesai: 0,
-        belum: 0,
-        pct: 0,
       };
-      item.total += 1;
-      if (a.status === 'diperbaiki') {
-        item.diperbaiki += 1;
-        item.selesai += 1;
-      } else if (a.status === 'dibiarkan') {
-        item.dibiarkan += 1;
-        item.selesai += 1;
-      } else {
-        item.belum += 1;
-      }
-      map.set(key, item);
+      existing.total += 1;
+      map.set(code, existing);
     }
+
     return Array.from(map.values())
-      .map((item) => ({
+      .sort((a, b) => b.total - a.total || a.code.localeCompare(b.code, undefined, { numeric: true }))
+      .map((item, idx) => ({
         ...item,
-        pct: item.total > 0 ? Math.round((item.selesai / item.total) * 1000) / 10 : 0,
-      }))
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 10);
+        palette: ANOMALY_PALETTE[idx % ANOMALY_PALETTE.length],
+      }));
   }, [anomalies, guideMap]);
+
+  const codeOrderIndex = useMemo(
+    () => new Map(anomalyCodeLegend.map((item, idx) => [item.code, idx])),
+    [anomalyCodeLegend]
+  );
+
+  const codePaletteMap = useMemo(
+    () => new Map(anomalyCodeLegend.map((item) => [item.code, item])),
+    [anomalyCodeLegend]
+  );
+
+  const officerByAnomalyCode = useMemo(() => {
+    const map = new Map<string, { name: string; total: number; counts: Map<string, number> }>();
+    for (const a of anomalies) {
+      const rawName = officerGroupBy === 'pcl' ? a.pplName : a.pmlName;
+      const name = rawName?.trim() || 'Belum Dialokasikan';
+      const code = (a.anomalyCode || 'LAINNYA').toUpperCase();
+      const entry = map.get(name) || { name, total: 0, counts: new Map<string, number>() };
+      entry.total += 1;
+      entry.counts.set(code, (entry.counts.get(code) || 0) + 1);
+      map.set(name, entry);
+    }
+
+    return Array.from(map.values())
+      .map((entry) => {
+        const segments = Array.from(entry.counts.entries())
+          .sort(
+            (a, b) =>
+              (codeOrderIndex.get(a[0]) ?? 999) - (codeOrderIndex.get(b[0]) ?? 999)
+          )
+          .map(([code, count]) => {
+            const meta = codePaletteMap.get(code);
+            return {
+              code,
+              count,
+              category: meta?.category || 'Validasi SERUTI',
+              palette: meta?.palette || ANOMALY_PALETTE[0],
+            };
+          });
+        return {
+          name: entry.name,
+          total: entry.total,
+          segments,
+        };
+      })
+      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  }, [anomalies, officerGroupBy, codeOrderIndex, codePaletteMap]);
+
+  const maxOfficerTotal = Math.max(1, ...officerByAnomalyCode.map((row) => row.total));
+
+  const anomalyCountByNks = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of anomalies) {
+      const key = normalizeNksKey(a.nks);
+      if (!key) continue;
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [anomalies]);
+
+  const filteredAllocations = useMemo(() => {
+    const q = allocQuery.trim().toLowerCase();
+    const list = allocations.filter((item) => {
+      if (!q) return true;
+      return (
+        item.nks.toLowerCase().includes(q) ||
+        item.kodeWilayah.toLowerCase().includes(q) ||
+        item.kecamatan.toLowerCase().includes(q) ||
+        item.desa.toLowerCase().includes(q) ||
+        item.pplCode.toLowerCase().includes(q) ||
+        item.pmlName.toLowerCase().includes(q) ||
+        item.pplName.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const aCount = anomalyCountByNks.get(normalizeNksKey(a.nks)) || 0;
+      const bCount = anomalyCountByNks.get(normalizeNksKey(b.nks)) || 0;
+      return bCount - aCount || a.nks.localeCompare(b.nks, undefined, { numeric: true });
+    });
+  }, [allocations, allocQuery, anomalyCountByNks]);
+
+  const totalAllocPages = Math.max(1, Math.ceil(filteredAllocations.length / ALLOC_PAGE_SIZE));
+  const safeAllocPage = Math.min(allocPage, totalAllocPages);
+  const paginatedAllocations = useMemo(() => {
+    const start = (safeAllocPage - 1) * ALLOC_PAGE_SIZE;
+    return filteredAllocations.slice(start, start + ALLOC_PAGE_SIZE);
+  }, [filteredAllocations, safeAllocPage]);
 
   const kecamatanBreakdown = useMemo(() => {
     const map = new Map<string, { name: string; total: number; selesai: number; belum: number }>();
@@ -185,8 +337,6 @@ export function OverviewTab({
       .sort((a, b) => b.belum - a.belum || b.total - a.total)
       .slice(0, 10);
   }, [anomalies]);
-
-  const maxCodeTotal = Math.max(1, ...anomalyCodeBreakdown.map((c) => c.total));
 
   if (loading) {
     return (
@@ -281,14 +431,6 @@ export function OverviewTab({
             </span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onJumpToWorkbench({ status: 'belum_diperiksa' })}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-        >
-          Periksa Belum Dikerjakan ({summary.belum})
-          <ArrowUpRight className="w-4 h-4" />
-        </button>
       </div>
 
       {/* 5 Clean Flat High-Contrast KPI Cards (Crisp in BOTH Light & Dark Modes — Zero Gradient Streak) */}
@@ -394,17 +536,17 @@ export function OverviewTab({
         </button>
       </section>
 
-      {/* Stacked Vertical Bar Charts: Percentage ONLY above bars + Quantity inside segments */}
+      {/* Charts Row: 100% Officer Progress + Horizontal Stacked Anomaly Types by Officer */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Stacked Bar Chart 1: Progres Petugas */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 space-y-4">
+        {/* Stacked Bar Chart 1: Progres Petugas (100% Uniform Height, High-Contrast Labels) */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 flex flex-col justify-between gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Grafik Batang Progres Petugas (100%)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Proporsi 100% tiap petugas · persentase capaian di atas & jumlah kasus di dalam segmen
+                Proporsi 100% tiap petugas · capaian di atas &amp; jumlah kasus di dalam segmen
               </p>
             </div>
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
@@ -434,7 +576,7 @@ export function OverviewTab({
           </div>
 
           <div className="pt-2 pb-1 px-1">
-            <div className="h-56 flex items-end justify-around gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2">
+            <div className="h-60 flex items-end justify-around gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2">
               {officerRows.slice(0, 8).map((row) => {
                 const fixedShare = row.total > 0 ? (row.diperbaiki / row.total) * 100 : 0;
                 const keptShare = row.total > 0 ? (row.dibiarkan / row.total) * 100 : 0;
@@ -455,14 +597,14 @@ export function OverviewTab({
                     <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300 shrink-0">
                       {row.pct.toFixed(0)}%
                     </span>
-                    <div className="w-full max-w-[44px] flex-1 rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity">
+                    <div className="w-full max-w-[44px] flex-1 rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 ring-1 ring-inset ring-slate-300/60 dark:ring-slate-700/70 group-hover:opacity-90 transition-opacity">
                       {fixedShare > 0 && (
                         <div
-                          className="w-full bg-emerald-500 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
+                          className="w-full bg-emerald-600 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
                           style={{ height: `${fixedShare}%` }}
                         >
-                          {fixedShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-white leading-none">
+                          {fixedShare >= 10 && (
+                            <span className="font-data text-[10.5px] font-bold text-white leading-none">
                               {row.diperbaiki}
                             </span>
                           )}
@@ -473,8 +615,8 @@ export function OverviewTab({
                           className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
                           style={{ height: `${keptShare}%` }}
                         >
-                          {keptShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-amber-950 leading-none">
+                          {keptShare >= 10 && (
+                            <span className="font-data text-[10.5px] font-bold text-amber-950 leading-none">
                               {row.dibiarkan}
                             </span>
                           )}
@@ -482,11 +624,11 @@ export function OverviewTab({
                       )}
                       {pendingShare > 0 && (
                         <div
-                          className="w-full bg-slate-400 dark:bg-slate-600 flex items-center justify-center overflow-hidden"
+                          className="w-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center overflow-hidden"
                           style={{ height: `${pendingShare}%` }}
                         >
-                          {pendingShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-white leading-none">
+                          {pendingShare >= 10 && (
+                            <span className="font-data text-[10.5px] font-bold text-slate-800 dark:text-slate-100 leading-none">
                               {row.belum}
                             </span>
                           )}
@@ -501,7 +643,7 @@ export function OverviewTab({
               {officerRows.slice(0, 8).map((row) => (
                 <span
                   key={row.name}
-                  className="flex-1 max-w-[72px] text-[11px] font-medium text-center text-slate-600 dark:text-slate-400 truncate"
+                  className="flex-1 max-w-[72px] text-[11px] font-medium text-center text-slate-700 dark:text-slate-300 truncate"
                   title={row.name}
                 >
                   {row.name.split(' ')[0]}
@@ -510,125 +652,316 @@ export function OverviewTab({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[11px] text-slate-700 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 dark:bg-emerald-500" />
               Diperbaiki
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
               Dibiarkan
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 dark:bg-slate-500" />
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-200 dark:bg-slate-700 border border-slate-300 dark:border-slate-600" />
               Belum Dikerjakan
             </span>
           </div>
         </div>
 
-        {/* Stacked Bar Chart 2: Kode Anomali */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Grafik Batang per Kode Anomali
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Persentase penyelesaian & kuantitas untuk setiap kode anomali
-            </p>
+        {/* Flipped Horizontal Stacked Bar Chart 2: Sebaran Jenis Anomali per Petugas */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-5 flex flex-col justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Sebaran Jenis Anomali per Petugas ({officerGroupBy.toUpperCase()})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Diurutkan dari total anomali terbanyak · klik segmen warna untuk memfilter
+              </p>
+            </div>
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setOfficerGroupBy('pml')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  officerGroupBy === 'pml'
+                    ? 'bg-[#0284C7] text-white'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                PML
+              </button>
+              <button
+                type="button"
+                onClick={() => setOfficerGroupBy('pcl')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  officerGroupBy === 'pcl'
+                    ? 'bg-[#0284C7] text-white'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                PCL
+              </button>
+            </div>
           </div>
 
-          <div className="pt-2 pb-1 px-1">
-            <div className="h-56 flex items-end justify-around gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-              {anomalyCodeBreakdown.map((item) => {
-                const totalHeightPct = Math.max(22, Math.round((item.total / maxCodeTotal) * 100));
-                const fixedShare = item.total > 0 ? (item.diperbaiki / item.total) * 100 : 0;
-                const keptShare = item.total > 0 ? (item.dibiarkan / item.total) * 100 : 0;
-                const pendingShare = item.total > 0 ? (item.belum / item.total) * 100 : 0;
+          <div className="space-y-2.5 max-h-[268px] overflow-y-auto pr-1">
+            {officerByAnomalyCode.map((row) => {
+              const rowWidthPct = Math.max(6, (row.total / maxOfficerTotal) * 100);
+              return (
+                <div key={row.name} className="grid grid-cols-[116px_1fr_36px] sm:grid-cols-[136px_1fr_40px] items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onJumpToWorkbench(
+                        officerGroupBy === 'pml' ? { pml: row.name } : { pcl: row.name }
+                      )
+                    }
+                    title={`${row.name} (${row.total} anomali)`}
+                    className="text-left text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:text-[#0284C7] dark:hover:text-cyan-400 truncate cursor-pointer transition-colors"
+                  >
+                    {row.name}
+                  </button>
 
+                  <div className="h-6 rounded-md bg-slate-100 dark:bg-slate-800/80 overflow-hidden flex items-center">
+                    <div
+                      className="h-full flex items-stretch rounded-md overflow-hidden"
+                      style={{ width: `${rowWidthPct}%` }}
+                    >
+                      {row.segments.map((seg) => {
+                        const segShareOfRow = (seg.count / row.total) * 100;
+                        const segShareOfMax = (seg.count / maxOfficerTotal) * 100;
+                        const isDimmed = hoveredCode !== null && hoveredCode !== seg.code;
+                        return (
+                          <button
+                            key={seg.code}
+                            type="button"
+                            onClick={() =>
+                              onJumpToWorkbench({
+                                ...(officerGroupBy === 'pml'
+                                  ? { pml: row.name }
+                                  : { pcl: row.name }),
+                                anomalyCode: seg.code,
+                              })
+                            }
+                            onMouseEnter={() => setHoveredCode(seg.code)}
+                            onMouseLeave={() => setHoveredCode(null)}
+                            title={`${row.name} · ${seg.code} (${seg.category}): ${seg.count} kasus`}
+                            style={{ width: `${segShareOfRow}%` }}
+                            className={`h-full ${seg.palette.bar} ${seg.palette.text} flex items-center justify-center overflow-hidden border-r border-white/25 dark:border-slate-900/35 last:border-r-0 transition-opacity cursor-pointer ${
+                              isDimmed ? 'opacity-25' : 'opacity-100 hover:brightness-110'
+                            }`}
+                          >
+                            {segShareOfMax >= 8 && (
+                              <span className="font-data text-[10px] font-bold leading-none px-0.5">
+                                {seg.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <span className="font-data text-xs font-bold text-slate-800 dark:text-slate-100 text-right tabular-nums">
+                    {row.total}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Interactive Legend for Anomaly Types */}
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/90 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                Legenda Jenis Anomali
+              </span>
+              <span className="font-data text-[10.5px]">
+                {anomalyCodeLegend.length} jenis aktif
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {anomalyCodeLegend.map((item) => {
+                const isActive = hoveredCode === item.code;
                 return (
                   <button
                     key={item.code}
                     type="button"
                     onClick={() => onJumpToWorkbench({ anomalyCode: item.code })}
-                    title={`${item.code} (${item.category}) · Diperbaiki: ${item.diperbaiki} · Dibiarkan: ${item.dibiarkan} · Belum Dikerjakan: ${item.belum} (Capaian ${item.pct.toFixed(1)}%)`}
-                    className="flex-1 max-w-[68px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
+                    onMouseEnter={() => setHoveredCode(item.code)}
+                    onMouseLeave={() => setHoveredCode(null)}
+                    title={`${item.code} — ${item.category} (${item.total} kasus). Klik untuk memfilter di Tab Pemeriksaan.`}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] transition-colors cursor-pointer max-w-full ${
+                      isActive
+                        ? 'border-[#0284C7] dark:border-cyan-400 bg-sky-50 dark:bg-cyan-950/40 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
                   >
-                    <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300">
-                      {item.pct.toFixed(0)}%
+                    <span className={`w-2.5 h-2.5 rounded-sm shrink-0 ${item.palette.swatch}`} />
+                    <span className="font-data font-bold shrink-0">{item.code}</span>
+                    <span className="text-slate-500 dark:text-slate-400 truncate max-w-[130px]">
+                      {item.category}
                     </span>
-                    <div
-                      className="w-full max-w-[42px] rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity"
-                      style={{ height: `${totalHeightPct}%` }}
-                    >
-                      {fixedShare > 0 && (
-                        <div
-                          className="w-full bg-emerald-500 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${fixedShare}%` }}
-                        >
-                          {fixedShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-white leading-none">
-                              {item.diperbaiki}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {keptShare > 0 && (
-                        <div
-                          className="w-full bg-amber-400 dark:bg-amber-400 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${keptShare}%` }}
-                        >
-                          {keptShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-amber-950 leading-none">
-                              {item.dibiarkan}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {pendingShare > 0 && (
-                        <div
-                          className="w-full bg-slate-400 dark:bg-slate-600 flex items-center justify-center overflow-hidden"
-                          style={{ height: `${pendingShare}%` }}
-                        >
-                          {pendingShare >= 14 && (
-                            <span className="font-data text-[10px] font-bold text-white leading-none">
-                              {item.belum}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    <span className="font-data text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                      ({item.total})
+                    </span>
                   </button>
                 );
               })}
             </div>
-            <div className="flex items-start justify-around gap-2 pt-2">
-              {anomalyCodeBreakdown.map((item) => (
-                <span
-                  key={item.code}
-                  className="flex-1 max-w-[68px] font-data text-[10.5px] font-semibold text-center text-slate-600 dark:text-slate-400 truncate"
-                  title={`${item.code} · ${item.category}`}
-                >
-                  {item.code}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-              Diperbaiki
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
-              Dibiarkan
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-medium">
-              <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 dark:bg-slate-500" />
-              Belum Dikerjakan
-            </span>
           </div>
         </div>
+      </section>
+
+      {/* Reference Table: Tabel Alokasi Petugas (NKS / Wilayah / SLS / PML / PCL) */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-[#0284C7] dark:text-cyan-400 shrink-0" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Tabel Alokasi Petugas ({allocations.length.toLocaleString('id-ID')} NKS)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Referensi NKS, wilayah, SLS, PML, dan PCL untuk identifikasi cepat · klik baris untuk filter NKS
+            </p>
+          </div>
+          <div className="relative w-full sm:w-72">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={allocQuery}
+              onChange={(e) => {
+                setAllocQuery(e.target.value);
+                setAllocPage(1);
+              }}
+              placeholder="Cari NKS, kecamatan, SLS, PML/PCL..."
+              className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#09121F] text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0284C7] dark:focus:border-cyan-400 transition-colors"
+            />
+            {allocQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAllocQuery('');
+                  setAllocPage(1);
+                }}
+                aria-label="Hapus pencarian alokasi"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {allocations.length === 0 ? (
+          <div className="px-5 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+            Data alokasi petugas untuk {quarter.label} belum diunggah oleh Admin.
+          </div>
+        ) : filteredAllocations.length === 0 ? (
+          <div className="px-5 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+            Tidak ada data alokasi yang cocok dengan pencarian &ldquo;{allocQuery}&rdquo;.
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-[#09121F] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    <th className="py-3 px-4 whitespace-nowrap">NKS</th>
+                    <th className="py-3 px-4">Kecamatan / Desa</th>
+                    <th className="py-3 px-4">Nama SLS</th>
+                    <th className="py-3 px-4">PML</th>
+                    <th className="py-3 px-4">PCL</th>
+                    <th className="py-3 px-4 text-center whitespace-nowrap">Anomali</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+                  {paginatedAllocations.map((alloc) => {
+                    const anomCount = anomalyCountByNks.get(normalizeNksKey(alloc.nks)) || 0;
+                    return (
+                      <tr
+                        key={alloc.id}
+                        onClick={() => onJumpToWorkbench({ nks: alloc.nks })}
+                        title={`Klik untuk membuka NKS ${alloc.nks} di Tab Pemeriksaan`}
+                        className="hover:bg-sky-50/45 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                      >
+                        <td className="py-2.5 px-4 font-data font-semibold text-[#0369A1] dark:text-cyan-300 whitespace-nowrap">
+                          {alloc.nks}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {alloc.kecamatan || '—'}
+                          </div>
+                          {alloc.desa && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {alloc.desa}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 max-w-[220px] truncate" title={alloc.pplCode || undefined}>
+                          {alloc.pplCode || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {alloc.pmlName || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {alloc.pplName || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span
+                            className={`font-data font-bold tabular-nums ${
+                              anomCount > 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {anomCount}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {totalAllocPages > 1 && (
+              <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-data text-[11px]">
+                  Menampilkan {(safeAllocPage - 1) * ALLOC_PAGE_SIZE + 1}–
+                  {Math.min(safeAllocPage * ALLOC_PAGE_SIZE, filteredAllocations.length)} dari{' '}
+                  {filteredAllocations.length.toLocaleString('id-ID')} alokasi
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeAllocPage <= 1}
+                    onClick={() => setAllocPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#09121F] text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Sebelumnya
+                  </button>
+                  <span className="font-data text-[11px] font-semibold px-2 text-slate-700 dark:text-slate-200">
+                    {safeAllocPage} / {totalAllocPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeAllocPage >= totalAllocPages}
+                    onClick={() => setAllocPage((p) => Math.min(totalAllocPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#09121F] text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    Berikutnya
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </section>
 
       {/* Officer Progress Table (ALL numbers centered!) */}

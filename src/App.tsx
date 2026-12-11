@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   ChevronDown,
   LogOut,
@@ -18,7 +18,12 @@ import { VerityLogo } from './components/VerityLogo';
 import { WorkbenchTab, type WorkbenchFilterState } from './components/WorkbenchTab';
 import { mergeWithOfficialSerutiGuides } from './data/officialSerutiGuides';
 import { useTheme } from './hooks/useTheme';
-import { auth, googleProvider } from './lib/firebase';
+import {
+  formatSupabaseError,
+  getSupabaseOAuthRedirectUrl,
+  isSupabaseConfigured,
+  supabase,
+} from './lib/supabase';
 import {
   ensureUserProfile,
   fetchQuarterWorkspaceData,
@@ -52,7 +57,8 @@ export default function App() {
   const { theme, toggleTheme } = useTheme();
 
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [minSplashDone, setMinSplashDone] = useState(false);
+  const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -99,6 +105,11 @@ export default function App() {
   );
 
   useEffect(() => {
+    const timer = window.setTimeout(() => setMinSplashDone(true), 1750);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
         setAccountMenuOpen(false);
@@ -109,8 +120,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
+    if (!isSupabaseConfigured) {
+      setAuthReady(true);
+      return;
+    }
+
+    let cancelled = false;
+
+    const syncSessionUser = async (user: SupabaseUser | null) => {
+      if (cancelled) return;
+      setAuthUser(user);
       if (!user) {
         setUserProfile(null);
         setUnregisteredEmail(null);
@@ -129,10 +148,12 @@ export default function App() {
 
       try {
         const profile = await ensureUserProfile(user);
+        if (cancelled) return;
         setUserProfile(profile);
         setUnregisteredEmail(null);
         setAuthError(null);
       } catch (err) {
+        if (cancelled) return;
         setUserProfile(null);
         if (err instanceof UnregisteredEmailError) {
           setUnregisteredEmail(err.email);
@@ -146,10 +167,22 @@ export default function App() {
           );
         }
       } finally {
-        setAuthReady(true);
+        if (!cancelled) setAuthReady(true);
       }
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void syncSessionUser(data.session?.user ?? null);
     });
-    return unsub;
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      void syncSessionUser(session?.user ?? null);
+    });
+
+    return () => {
+      cancelled = true;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   // Auto-apply PML filter once when a PML user signs in so their own anomalies are ready immediately
@@ -173,7 +206,7 @@ export default function App() {
 
   const loadWorkspace = useCallback(
     async (preferredQuarterId?: string) => {
-      if (!firebaseUser || !userProfile) return;
+      if (!authUser || !userProfile) return;
       setLoadingData(true);
       try {
         const quarterList = await fetchQuarters();
@@ -211,26 +244,23 @@ export default function App() {
         await veritySwal({
           icon: 'error',
           title: 'Gagal Memuat Data Triwulan',
-          text:
-            err instanceof Error
-              ? err.message
-              : 'Terjadi kesalahan koneksi Cloud Firestore.',
+          text: formatSupabaseError(err, 'Terjadi kesalahan koneksi ke server Supabase.'),
         });
       } finally {
         setLoadingData(false);
       }
     },
-    [firebaseUser, userProfile]
+    [authUser, userProfile]
   );
 
   useEffect(() => {
-    if (authReady && firebaseUser && userProfile) {
+    if (authReady && authUser && userProfile) {
       void loadWorkspace();
     }
-  }, [authReady, firebaseUser, userProfile?.uid, loadWorkspace]);
+  }, [authReady, authUser, userProfile?.uid, loadWorkspace]);
 
   useEffect(() => {
-    if (!authReady || !firebaseUser || !userProfile || !selectedQuarterId) return;
+    if (!authReady || !authUser || !userProfile || !selectedQuarterId) return;
     const unsub = subscribeQuarterSentinel(selectedQuarterId, (liveMeta) => {
       if (!liveMeta) return;
       setServerQuarterMeta(liveMeta);
@@ -239,7 +269,7 @@ export default function App() {
       );
     });
     return unsub;
-  }, [authReady, firebaseUser, userProfile, selectedQuarterId]);
+  }, [authReady, authUser, userProfile, selectedQuarterId]);
 
   useEffect(() => {
     if (!hasAdminUpdate || !selectedQuarter) return;
@@ -265,22 +295,33 @@ export default function App() {
   }, [hasAdminUpdate, selectedQuarter, loadWorkspace]);
 
   const handleSignIn = async () => {
+    if (!isSupabaseConfigured) return;
     setSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: getSupabaseOAuthRedirectUrl(),
+          queryParams: {
+            prompt: 'select_account',
+          },
+        },
+      });
+      if (error) {
+        setAuthError(formatSupabaseError(error, 'Login Google dibatalkan atau gagal.'));
+        setSigningIn(false);
+      }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Login Google dibatalkan atau gagal.'
-      );
-    } finally {
+      setAuthError(formatSupabaseError(err, 'Login Google dibatalkan atau gagal.'));
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
-    await signOut(auth);
+    setMobileMenuOpen(false);
+    await supabase.auth.signOut();
     void showToast('info', 'Anda telah keluar dari Es Serut-I.');
   };
 
@@ -324,7 +365,7 @@ export default function App() {
     setActiveTab('workbench');
   };
 
-  if (!authReady) {
+  if (!authReady || !minSplashDone) {
     return (
       <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-5 max-w-md text-center">
@@ -411,28 +452,27 @@ export default function App() {
             </div>
           </div>
 
-          <VerityLogo size="md" showTagline />
+          {/* Centered Brand Wordmark & Tagline (No duplicate icon, high-contrast capital I) */}
+          <VerityLogo size="xl" showIcon={false} showTagline centered />
 
           {/* Smooth sliding ice-blue loading track */}
-          <div className="w-56 space-y-2">
+          <div className="w-56">
             <div className="h-1.5 w-full rounded-full bg-sky-100 dark:bg-slate-800 overflow-hidden">
               <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-sky-400 via-[#0284C7] to-cyan-400 es-animate-progress" />
             </div>
-            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              Menyiapkan sesi ruang kerja Es Serut-I...
-            </p>
           </div>
         </div>
       </div>
     );
   }
 
-  if (!firebaseUser || !userProfile) {
+  if (!isSupabaseConfigured || !authUser || !userProfile) {
     return (
       <AuthGate
         onSignIn={handleSignIn}
-        onSignOut={firebaseUser ? handleSignOut : undefined}
+        onSignOut={authUser ? handleSignOut : undefined}
         unregisteredEmail={unregisteredEmail}
+        supabaseUnconfigured={!isSupabaseConfigured}
         signingIn={signingIn}
         errorMsg={authError}
         theme={theme}
@@ -491,7 +531,7 @@ export default function App() {
               onClick={() => setActiveTab('overview')}
               className="cursor-pointer focus:outline-none text-left min-w-0"
             >
-              <VerityLogo size="md" showTagline />
+              <VerityLogo size="md" showTagline taglineClassName="hidden xl:block" />
             </button>
           </div>
 
@@ -530,7 +570,8 @@ export default function App() {
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            <div className="relative" ref={accountRef}>
+            {/* Desktop Account Dropdown (moved inside mobile burger drawer on < md screens) */}
+            <div className="relative hidden md:block" ref={accountRef}>
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((v) => !v)}
@@ -642,39 +683,133 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Mobile Drawer Navigation */}
+        {/* Mobile Sidebar Drawer Navigation (Includes Account Profile & Sign Out) */}
         {mobileMenuOpen && (
-          <div className="md:hidden bg-white dark:bg-[#0D1826] border-t border-slate-200 dark:border-slate-800 px-4 py-3 space-y-3">
-            {quarters.length > 0 && (
-              <RoundedSelect
-                value={selectedQuarterId}
-                onChange={(val) => {
-                  void handleSwitchQuarter(val);
-                  setMobileMenuOpen(false);
-                }}
-                options={quarterOptions}
-                ariaLabel="Pilih periode triwulan"
-              />
-            )}
-            <div className="flex flex-col gap-1">
-              {visibleNavItems.map((item) => (
+          <div className="md:hidden fixed inset-0 z-50 flex">
+            <button
+              type="button"
+              aria-label="Tutup menu navigasi"
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] cursor-pointer"
+            />
+            <aside className="relative z-10 w-[82%] max-w-[300px] h-full bg-white dark:bg-[#0D1826] border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col justify-between p-4 overflow-y-auto">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <VerityLogo size="sm" />
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-label="Tutup sidebar"
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Account Profile Card inside Mobile Sidebar */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#09121F] p-3 space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-xl bg-[#0284C7] text-white text-xs font-bold inline-flex items-center justify-center shrink-0">
+                      {userInitials}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {userProfile.displayName}
+                      </p>
+                      <p className="font-data text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {userProfile.email}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold ${roleBadgeClass}`}
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      {getRoleLabel(userProfile.role)}
+                    </span>
+                    {userProfile.officerName && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-full">
+                        {userProfile.officerName}
+                      </span>
+                    )}
+                  </div>
+                  {selectedQuarter && (
+                    <p className="font-data text-[10.5px] text-slate-400">
+                      Data v{loadedVersion ?? selectedQuarter.dataVersion}
+                      {lastSyncedAt
+                        ? ` · Sync ${lastSyncedAt.toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+
+                {quarters.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                      Periode Triwulan
+                    </span>
+                    <RoundedSelect
+                      value={selectedQuarterId}
+                      onChange={(val) => {
+                        void handleSwitchQuarter(val);
+                        setMobileMenuOpen(false);
+                      }}
+                      options={quarterOptions}
+                      ariaLabel="Pilih periode triwulan"
+                    />
+                  </div>
+                )}
+
+                <nav aria-label="Menu Mobile" className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
+                    Navigasi
+                  </span>
+                  <div className="flex flex-col gap-1 pt-0.5">
+                    {visibleNavItems.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.key);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                          activeTab === item.key
+                            ? 'bg-[#0284C7] text-white'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{item.label}</span>
+                        {item.key === 'workbench' && anomalies.length > 0 && (
+                          <span
+                            className={`font-data text-[11px] ${
+                              activeTab === item.key ? 'text-sky-100' : 'text-slate-400'
+                            }`}
+                          >
+                            {selesaiCount}/{anomalies.length}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </nav>
+              </div>
+
+              <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
                 <button
-                  key={item.key}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(item.key);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-medium ${
-                    activeTab === item.key
-                      ? 'bg-[#0284C7] text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
+                  onClick={handleSignOut}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/35 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
                 >
-                  {item.label}
+                  <LogOut className="w-3.5 h-3.5" />
+                  Keluar Akun
                 </button>
-              ))}
-            </div>
+              </div>
+            </aside>
           </div>
         )}
       </header>
@@ -709,6 +844,7 @@ export default function App() {
           <OverviewTab
             quarter={selectedQuarter}
             anomalies={anomalies}
+            allocations={allocations}
             guides={effectiveGuides}
             loading={loadingData}
             isAdmin={isAdmin}

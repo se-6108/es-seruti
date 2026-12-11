@@ -1,4 +1,4 @@
-import type { Timestamp } from 'firebase/firestore';
+export type IsoTimestamp = string;
 
 export type UserRole = 'admin' | 'pml' | 'supervisor';
 export type QuarterCode = 'I' | 'II' | 'III' | 'IV';
@@ -13,8 +13,8 @@ export interface AllowedEmailEntry {
   role: UserRole;
   officerName: string; // mapped PML name (used when role === 'pml')
   registeredBy: string;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
 }
 
 export interface UserProfile {
@@ -23,8 +23,8 @@ export interface UserProfile {
   displayName: string;
   role: UserRole;
   officerName: string;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
 }
 
 export interface QuarterPeriod {
@@ -40,8 +40,8 @@ export interface QuarterPeriod {
   allocationCount: number;
   anomalyCount: number;
   guideCount: number;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
 }
 
 export interface OfficerAllocation {
@@ -55,8 +55,8 @@ export interface OfficerAllocation {
   pmlName: string;
   pplCode: string;
   pmlCode: string;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
 }
 
 export interface AnomalyGuide {
@@ -67,8 +67,8 @@ export interface AnomalyGuide {
   anomalyExplanation: string;
   repairInstruction: string;
   priority: GuidePriority;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
 }
 
 export interface AnomalyRecord {
@@ -93,13 +93,24 @@ export interface AnomalyRecord {
   confirmationNote: string;
   confirmedBy: string;
   confirmedByUid: string;
-  confirmedAt?: Timestamp | null;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  confirmedAt?: IsoTimestamp | null;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
+}
+
+export interface QuarterSnapshot {
+  id: string;
+  quarterId: string;
+  dataVersion: number;
+  actionLabel: string;
+  createdBy: string;
+  anomalyCount: number;
+  confirmedCount: number;
+  createdAt: IsoTimestamp | null;
 }
 
 /**
- * Verbatim payload validation bounds synchronized with firebase-blueprint.json & firestore.rules.
+ * Payload validation bounds synchronized with PostgreSQL CHECK constraints & RLS in supabase/schema.sql.
  */
 export const FIELD_LIMITS = {
   ID_MAX: 128,
@@ -378,3 +389,77 @@ export function checkWebSerutiNoteMatch(
     expectedTag,
   };
 }
+
+export type AnomalyVerificationDisplayCode =
+  | 'belum_diperiksa'
+  | 'diperbaiki'
+  | 'dibiarkan_sesuai'
+  | 'dibiarkan_format_tidak_sesuai'
+  | 'dibiarkan_belum_web';
+
+export interface AnomalyVerificationDisplayInfo {
+  code: AnomalyVerificationDisplayCode;
+  label: string;
+  shortLabel: string;
+  detail: string;
+  expectedTag: string;
+}
+
+/**
+ * Computes the user-facing status & crosscheck state for an anomaly record by combining
+ * the PML's Es Serut-I confirmation status with the latest pulled Web SERUTI `blok catatan`
+ * regex check (`#<KODE>`).
+ */
+export function getAnomalyDisplayStatus(
+  record: Pick<AnomalyRecord, 'status' | 'anomalyCode' | 'anomalyDescription'>
+): AnomalyVerificationDisplayInfo {
+  const noteCheck = checkWebSerutiNoteMatch(record.anomalyCode, record.anomalyDescription);
+  const tag = noteCheck.expectedTag || '#KODE';
+
+  if (record.status === 'diperbaiki') {
+    return {
+      code: 'diperbaiki',
+      label: 'Diperbaiki',
+      shortLabel: 'Diperbaiki',
+      detail: 'Dikonfirmasi sudah diperbaiki di Web SERUTI.',
+      expectedTag: tag,
+    };
+  }
+
+  if (record.status === 'dibiarkan') {
+    if (noteCheck.status === 'matched') {
+      return {
+        code: 'dibiarkan_sesuai',
+        label: 'Dibiarkan · Catatan Sesuai',
+        shortLabel: 'Dibiarkan · Sesuai',
+        detail: `Status Dibiarkan dengan catatan Web SERUTI sudah memuat format ${tag} yang sesuai.`,
+        expectedTag: tag,
+      };
+    }
+    if (noteCheck.status === 'missing_tag') {
+      return {
+        code: 'dibiarkan_format_tidak_sesuai',
+        label: 'Dibiarkan · Format Catatan Tidak Sesuai',
+        shortLabel: 'Dibiarkan · Format Salah',
+        detail: `Diisi Dibiarkan oleh PML, namun blok catatan Web SERUTI belum memuat tag ${tag} yang sesuai.`,
+        expectedTag: tag,
+      };
+    }
+    return {
+      code: 'dibiarkan_belum_web',
+      label: 'Dibiarkan · Belum Ada di Web SERUTI',
+      shortLabel: 'Dibiarkan · Belum Web',
+      detail: `Diisi Dibiarkan oleh PML, namun blok catatan Web SERUTI masih kosong (belum diisi ${tag}).`,
+      expectedTag: tag,
+    };
+  }
+
+  return {
+    code: 'belum_diperiksa',
+    label: 'Belum Dikerjakan',
+    shortLabel: 'Belum',
+    detail: 'Anomali belum diperiksa oleh PML.',
+    expectedTag: tag,
+  };
+}
+

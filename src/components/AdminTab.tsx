@@ -8,13 +8,16 @@ import {
   Database,
   Download,
   FileSpreadsheet,
+  History,
   Lock,
   MailPlus,
   MapPin,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
@@ -44,6 +47,9 @@ import {
   deleteAnomalyGuide,
   deleteSingleAllocation,
   fetchAllowedEmails,
+  fetchQuarterSnapshots,
+  MAX_SNAPSHOTS_PER_QUARTER,
+  restoreQuarterSnapshot,
   seedOfficialGuidesToQuarter,
   toggleQuarterLock,
   uploadAllocationsBatch,
@@ -53,6 +59,7 @@ import {
   upsertAllowedEmail,
   upsertAnomalyGuide,
   upsertSingleAllocation,
+  type AnomalyUploadMode,
 } from '../lib/serutiService';
 import { escapeHtml, promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
@@ -64,6 +71,7 @@ import {
   type OfficerAllocation,
   type QuarterCode,
   type QuarterPeriod,
+  type QuarterSnapshot,
   type UserProfile,
   type UserRole,
 } from '../types/seruti';
@@ -95,7 +103,7 @@ export function AdminTab({
 }: AdminTabProps) {
   const [section, setSection] = useState<AdminSection>('upload');
   const [uploadKind, setUploadKind] = useState<DataUploadKind>('anomalies');
-  const [uploadMode, setUploadMode] = useState<'merge' | 'replace'>('merge');
+  const [uploadMode, setUploadMode] = useState<AnomalyUploadMode>('merge');
   const [syncAllocToAnomalies, setSyncAllocToAnomalies] = useState(true);
   const [csvDelimiterPref, setCsvDelimiterPref] =
     useState<CsvDelimiterPreference>('auto');
@@ -109,6 +117,12 @@ export function AdminTab({
     useState<ParseResult<ParsedGuideRow> | null>(null);
   const [committing, setCommitting] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
+
+  // 5-Version Automatic Snapshot History & Rollback
+  const [snapshots, setSnapshots] = useState<QuarterSnapshot[]>([]);
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [restoringSnapshotId, setRestoringSnapshotId] = useState<string | null>(null);
+  const [restoreProgressPct, setRestoreProgressPct] = useState(0);
 
   const [newYear, setNewYear] = useState<number>(new Date().getFullYear());
   const [newQuarterCode, setNewQuarterCode] = useState<QuarterCode>('I');
@@ -202,6 +216,103 @@ export function AdminTab({
     void loadAllowedEmails();
   }, [section]);
 
+  const loadSnapshots = async (quarterId: string) => {
+    setSnapshotsLoading(true);
+    try {
+      const list = await fetchQuarterSnapshots(quarterId);
+      setSnapshots(list);
+    } catch {
+      setSnapshots([]);
+    } finally {
+      setSnapshotsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section !== 'upload' || !selectedQuarter?.id) {
+      if (!selectedQuarter?.id) setSnapshots([]);
+      return;
+    }
+    void loadSnapshots(selectedQuarter.id);
+  }, [section, selectedQuarter?.id, selectedQuarter?.dataVersion]);
+
+  const handleRestoreSnapshot = async (snap: QuarterSnapshot) => {
+    if (!selectedQuarter || restoringSnapshotId) return;
+
+    const snapTimeLabel = snap.createdAt
+      ? new Date(snap.createdAt).toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '-';
+
+    const choice = await veritySwal({
+      icon: 'warning',
+      title: `Pulihkan Data ke Versi v${snap.dataVersion}?`,
+      html: `<div class="text-left text-xs leading-relaxed space-y-2.5">
+        <div class="p-3 rounded-xl bg-slate-500/10 border border-slate-400/30 space-y-1">
+          <p><strong>Versi Cadangan:</strong> v${snap.dataVersion} (${escapeHtml(snapTimeLabel)})</p>
+          <p><strong>Keterangan:</strong> ${escapeHtml(snap.actionLabel)}</p>
+          <p><strong>Isi Cadangan:</strong> ${snap.anomalyCount} baris anomali · ${snap.confirmedCount} terkonfirmasi PML</p>
+        </div>
+        <p><strong>Pilih mode pemulihan yang aman:</strong></p>
+        <ul class="list-disc pl-4 space-y-1 opacity-90">
+          <li><strong>Pulihkan + Jaga Konfirmasi PML Terbaru (Disarankan):</strong> mengembalikan daftar anomali ke v${snap.dataVersion}, sambil tetap menjaga hasil pemeriksaan PML terbaru yang diinput setelahnya.</li>
+          <li><strong>Pulihkan Utuh Persis v${snap.dataVersion}:</strong> mengembalikan seluruh baris &amp; status persis seperti kondisi saat cadangan v${snap.dataVersion} dibuat.</li>
+        </ul>
+        <p class="text-[11px] opacity-75">Kondisi data saat ini juga akan otomatis disimpan sebagai cadangan pengaman terlebih dahulu sebelum pemulihan dijalankan.</p>
+      </div>`,
+      showCancelButton: true,
+      showDenyButton: true,
+      confirmButtonText: 'Pulihkan + Jaga Konfirmasi PML Terbaru',
+      denyButtonText: `Pulihkan Utuh Persis v${snap.dataVersion}`,
+      cancelButtonText: 'Batal',
+    });
+
+    if (!choice.isConfirmed && !choice.isDenied) return;
+    const preserveLatestPmlProgress = choice.isConfirmed;
+
+    setRestoringSnapshotId(snap.id);
+    setRestoreProgressPct(5);
+    try {
+      const res = await restoreQuarterSnapshot({
+        quarter: selectedQuarter,
+        snapshotId: snap.id,
+        existingAnomalies: anomalies,
+        preserveLatestPmlProgress,
+        actorName,
+        onProgress: setRestoreProgressPct,
+      });
+      await onRefreshAll(selectedQuarter.id);
+      await loadSnapshots(selectedQuarter.id);
+      await veritySwal({
+        icon: 'success',
+        title: `Data Berhasil Dipulihkan ke v${res.restoredFromVersion}`,
+        html: `<div class="text-left text-xs leading-relaxed space-y-2">
+          <p><strong>${res.restoredCount}</strong> baris anomali berhasil dipulihkan pada <strong>${escapeHtml(selectedQuarter.label)}</strong>.</p>
+          ${
+            preserveLatestPmlProgress
+              ? `<p class="text-emerald-700 dark:text-emerald-400"><strong>${res.preservedPmlCount}</strong> konfirmasi pemeriksaan PML terbaru tetap dipertahankan agar pekerjaan petugas tidak hilang.</p>`
+              : `<p>Seluruh status &amp; catatan telah dikembalikan utuh sesuai cadangan v${res.restoredFromVersion}.</p>`
+          }
+          <p class="opacity-75">Cadangan pengaman kondisi sebelum pemulihan juga otomatis disimpan dalam riwayat versi.</p>
+        </div>`,
+      });
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Memulihkan Versi Data',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan saat memulihkan snapshot.',
+      });
+    } finally {
+      setRestoringSnapshotId(null);
+      setRestoreProgressPct(0);
+    }
+  };
+
   const clearPreviews = () => {
     setSelectedFiles([]);
     setAnomalyPreview(null);
@@ -281,25 +392,44 @@ export function AdminTab({
       ? allocPreview
       : guidePreview;
 
-  // Cross-check re-uploaded anomaly pull against existing Es Serut-I "Dibiarkan" records via #KODE regex
+  // Cross-check re-uploaded anomaly pull against existing Es Serut-I records (especially "Dibiarkan") via #KODE regex
   const reuploadVerificationSummary = useMemo(() => {
     if (!anomalyPreview) return null;
+    const toLoose = (nks: string, noRuta: string, code: string) =>
+      `${String(nks || '').replace(/[^a-zA-Z0-9]/g, '').replace(/^0+(?=\d)/, '').toLowerCase()}|${String(noRuta || '').trim().replace(/^0+(?=\d)/, '').toLowerCase()}|${String(code || '').trim().toUpperCase()}`;
+
     const existingByKey = new Map(
       anomalies.map((a) => [a.recordKey.toLowerCase(), a])
     );
+    const existingByLoose = new Map<string, AnomalyRecord[]>();
+    for (const a of anomalies) {
+      const lk = toLoose(a.nks, a.noRuta, a.anomalyCode);
+      const arr = existingByLoose.get(lk) || [];
+      arr.push(a);
+      existingByLoose.set(lk, arr);
+    }
 
-    let dibiarkanInUpload = 0;
-    let dibiarkanMatched = 0;
-    let dibiarkanUnmatched = 0;
+    const matchedIds = new Set<string>();
+    const dibiarkanMatchedIds = new Set<string>();
+    const dibiarkanFormatWrongIds = new Set<string>();
+    const dibiarkanEmptyIds = new Set<string>();
 
     for (const row of anomalyPreview.validRows) {
-      const existing = existingByKey.get(row.recordKey.toLowerCase());
-      if (existing && existing.status === 'dibiarkan') {
-        dibiarkanInUpload += 1;
-        if (row.webNoteMatchStatus === 'matched') {
-          dibiarkanMatched += 1;
-        } else {
-          dibiarkanUnmatched += 1;
+      const direct = existingByKey.get(row.recordKey.toLowerCase());
+      const targets = direct
+        ? [direct]
+        : existingByLoose.get(toLoose(row.nks, row.noRuta, row.anomalyCode)) || [];
+
+      for (const existing of targets) {
+        matchedIds.add(existing.id);
+        if (existing.status === 'dibiarkan') {
+          if (row.webNoteMatchStatus === 'matched') {
+            dibiarkanMatchedIds.add(existing.id);
+          } else if (row.webNoteMatchStatus === 'missing_tag') {
+            dibiarkanFormatWrongIds.add(existing.id);
+          } else {
+            dibiarkanEmptyIds.add(existing.id);
+          }
         }
       }
     }
@@ -307,14 +437,22 @@ export function AdminTab({
     const totalMatched = anomalyPreview.webNoteMatchedCount ?? 0;
     const totalMissingTag = anomalyPreview.webNoteMissingTagCount ?? 0;
     const totalEmpty = anomalyPreview.webNoteEmptyCount ?? 0;
+    const dibiarkanMatched = dibiarkanMatchedIds.size;
+    const dibiarkanFormatWrong = dibiarkanFormatWrongIds.size;
+    const dibiarkanEmptyWeb = dibiarkanEmptyIds.size;
+    const dibiarkanUnmatched = dibiarkanFormatWrong + dibiarkanEmptyWeb;
+    const dibiarkanInUpload = dibiarkanMatched + dibiarkanUnmatched;
 
     return {
+      matchedExistingCount: matchedIds.size,
       totalMatched,
       totalUnmatched: totalMissingTag + totalEmpty,
       totalMissingTag,
       totalEmpty,
       dibiarkanInUpload,
       dibiarkanMatched,
+      dibiarkanFormatWrong,
+      dibiarkanEmptyWeb,
       dibiarkanUnmatched,
     };
   }, [anomalyPreview, anomalies]);
@@ -330,29 +468,46 @@ export function AdminTab({
       return;
     }
 
+    const effectiveBatchMode: 'merge' | 'replace' =
+      uploadMode === 'replace' ? 'replace' : 'merge';
+
     const kindLabel =
       uploadKind === 'anomalies'
-        ? 'Tarikan Anomali Terbaru'
+        ? uploadMode === 'notes_only'
+          ? 'Sync Blok Catatan Web SERUTI Saja'
+          : 'Tarikan Anomali Terbaru'
         : uploadKind === 'allocations'
         ? 'Alokasi Petugas'
         : 'Keterangan & Instruksi Perbaikan Anomali';
 
     const modeDesc =
-      uploadMode === 'replace'
+      uploadKind === 'anomalies' && uploadMode === 'notes_only'
+        ? 'HANYA PERBARUI BLOK CATATAN WEB SERUTI (hanya menimpa kolom catatan Web SERUTI pada anomali yang sudah ada untuk crosscheck hashtag #KODE — status Diperbaiki/Dibiarkan, catatan PML, dan alokasi TIDAK diubah)'
+        : uploadMode === 'replace'
         ? 'TIMPA (menghapus seluruh data lama di triwulan ini lalu menggantinya)'
         : 'GABUNG / MERGE (menambah baris baru & memperbarui data yang ada tanpa menghapus konfirmasi petugas)';
 
     const confirm = await veritySwal({
       icon: uploadMode === 'replace' ? 'warning' : 'question',
-      title: `Unggah ${kindLabel}?`,
+      title:
+        uploadKind === 'anomalies' && uploadMode === 'notes_only'
+          ? 'Perbarui Blok Catatan Web SERUTI Saja?'
+          : `Unggah ${kindLabel}?`,
       html: `<div class="text-left text-xs leading-relaxed space-y-2">
         <p><strong>Periode:</strong> ${escapeHtml(selectedQuarter.label)}</p>
-        <p><strong>Baris valid:</strong> ${activePreview.validRows.length} baris (${activePreview.invalidRows.length} baris dilewati)</p>
+        <p><strong>Baris valid:</strong> ${activePreview.validRows.length} baris (${activePreview.invalidRows.length} baris dilewati)${
+          uploadKind === 'anomalies' && uploadMode === 'notes_only' && reuploadVerificationSummary
+            ? ` · <strong>${reuploadVerificationSummary.matchedExistingCount}</strong> anomali eksisting cocok untuk diperbarui catatannya`
+            : ''
+        }</p>
         <p><strong>Mode:</strong> ${escapeHtml(modeDesc)}</p>
         <p class="opacity-75">Setelah selesai, versi data naik ke <strong>v${selectedQuarter.dataVersion + 1}</strong> dan seluruh perangkat petugas akan diminta memuat ulang data agar tetap sinkron.</p>
       </div>`,
       showCancelButton: true,
-      confirmButtonText: 'Ya, Simpan ke Cloud',
+      confirmButtonText:
+        uploadKind === 'anomalies' && uploadMode === 'notes_only'
+          ? 'Ya, Sync Blok Catatan Saja'
+          : 'Ya, Simpan ke Cloud',
       cancelButtonText: 'Batal',
     });
 
@@ -372,16 +527,36 @@ export function AdminTab({
         });
         clearPreviews();
         await onRefreshAll(selectedQuarter.id);
-        await veritySwal({
-          icon: 'success',
-          title: 'Tarikan Anomali Berhasil Diunggah',
-          text: `${res.inserted} baris baru ditambahkan dan ${res.updated} baris diperbarui pada ${selectedQuarter.label}. Versi data naik ke v${selectedQuarter.dataVersion + 1}.`,
-        });
+        if (uploadMode === 'notes_only') {
+          await veritySwal({
+            icon: 'success',
+            title: 'Blok Catatan Web SERUTI Berhasil Disinkronkan',
+            html: `<div class="text-left text-xs leading-relaxed space-y-2">
+              <p><strong>${res.updated}</strong> anomali eksisting berhasil diperbarui kolom <strong>Blok Catatan Web SERUTI</strong>-nya (status & catatan PML tetap aman)${
+                res.unmatchedCount > 0
+                  ? `. ${res.unmatchedCount} baris tidak ditemukan pada data eksisting sehingga dilewati.`
+                  : '.'
+              }</p>
+              <div class="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
+                <p class="font-semibold">Hasil Crosscheck Status Dibiarkan:</p>
+                <p class="text-emerald-700 dark:text-emerald-400">• <strong>${res.dibiarkanMatchedCount}</strong> Dibiarkan · Catatan Sesuai (#KODE ditemukan ✓)</p>
+                <p class="text-rose-600 dark:text-rose-400">• <strong>${res.dibiarkanMismatchCount}</strong> Dibiarkan · Format Catatan Tidak Sesuai / Belum Ada di Web SERUTI</p>
+              </div>
+              <p class="opacity-75">Anda dapat langsung memfilter baris yang belum sesuai di tab <strong>Pemeriksaan Anomali</strong>.</p>
+            </div>`,
+          });
+        } else {
+          await veritySwal({
+            icon: 'success',
+            title: 'Tarikan Anomali Berhasil Diunggah',
+            text: `${res.inserted} baris baru ditambahkan dan ${res.updated} baris diperbarui pada ${selectedQuarter.label}. Versi data naik ke v${selectedQuarter.dataVersion + 1}.`,
+          });
+        }
       } else if (uploadKind === 'allocations' && allocPreview) {
         const res = await uploadAllocationsBatch({
           quarter: selectedQuarter,
           rows: allocPreview.validRows,
-          mode: uploadMode,
+          mode: effectiveBatchMode,
           syncAnomalies: syncAllocToAnomalies,
           existingAllocations: allocations,
           existingAnomalies: anomalies,
@@ -403,7 +578,7 @@ export function AdminTab({
         const res = await uploadGuidesBatch({
           quarter: selectedQuarter,
           rows: guidePreview.validRows,
-          mode: uploadMode,
+          mode: effectiveBatchMode,
           existingGuides: guides,
           actorName,
           onProgress: setProgressPct,
@@ -423,7 +598,7 @@ export function AdminTab({
         text:
           err instanceof Error
             ? err.message
-            : 'Terjadi kesalahan saat menulis batch ke Firestore.',
+            : 'Terjadi kesalahan saat menulis batch ke Supabase.',
       });
     } finally {
       setCommitting(false);
@@ -995,6 +1170,9 @@ export function AdminTab({
                       type="button"
                       onClick={() => {
                         setUploadKind(item.key);
+                        if (item.key !== 'anomalies' && uploadMode === 'notes_only') {
+                          setUploadMode('merge');
+                        }
                         clearPreviews();
                       }}
                       className={`text-left rounded-2xl border p-5 transition-all cursor-pointer space-y-2 ${
@@ -1081,25 +1259,39 @@ export function AdminTab({
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                       Langkah 2 · Pilih Mode & Unggah File ({selectedQuarter.label})
                     </h3>
-                    <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
+                    <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
                       <button
                         type="button"
                         onClick={() => setUploadMode('merge')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                           uploadMode === 'merge'
                             ? 'bg-[#0284C7] text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                         }`}
                       >
                         Gabung / Merge (Aman)
                       </button>
+                      {uploadKind === 'anomalies' && (
+                        <button
+                          type="button"
+                          onClick={() => setUploadMode('notes_only')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                            uploadMode === 'notes_only'
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                          }`}
+                        >
+                          <BadgeCheck className="w-3.5 h-3.5" />
+                          Update Blok Catatan Saja (Crosscheck)
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setUploadMode('replace')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                           uploadMode === 'replace'
                             ? 'bg-rose-600 text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                         }`}
                       >
                         Timpa Triwulan (Replace)
@@ -1164,7 +1356,9 @@ export function AdminTab({
                           : 'Pilih file .xlsx atau .csv untuk validasi & pratinjau'}
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {uploadMode === 'merge'
+                        {uploadKind === 'anomalies' && uploadMode === 'notes_only'
+                          ? 'Mode Update Blok Catatan Saja hanya menimpa kolom catatan Web SERUTI pada anomali yang sudah ada untuk crosscheck format #KODE — status Diperbaiki/Dibiarkan, catatan PML, dan alokasi tetap aman.'
+                          : uploadMode === 'merge'
                           ? 'Mode Merge mempertahankan status Diperbaiki / Dibiarkan beserta catatan PML.'
                           : 'Mode Replace menghapus data lama jenis ini di triwulan aktif sebelum menulis ulang.'}
                       </p>
@@ -1257,11 +1451,17 @@ export function AdminTab({
                           type="button"
                           disabled={committing || activePreview.validRows.length === 0}
                           onClick={handleCommitUpload}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer ${
+                            uploadKind === 'anomalies' && uploadMode === 'notes_only'
+                              ? 'bg-emerald-600 hover:bg-emerald-700'
+                              : 'bg-[#0284C7] hover:bg-[#0369A1]'
+                          }`}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           {committing
                             ? `Mengunggah ${progressPct}%`
+                            : uploadKind === 'anomalies' && uploadMode === 'notes_only'
+                            ? `Sync Blok Catatan (${reuploadVerificationSummary?.matchedExistingCount ?? activePreview.validRows.length} Cocok)`
                             : `Simpan ${activePreview.validRows.length} Baris Valid`}
                         </button>
                       </div>
@@ -1318,14 +1518,22 @@ export function AdminTab({
                             {reuploadVerificationSummary.dibiarkanInUpload > 0 && (
                               <p className="text-[11px] text-slate-600 dark:text-slate-300">
                                 Audit silang status <strong>Dibiarkan</strong> di Es Serut-I ({reuploadVerificationSummary.dibiarkanInUpload} baris pada file ini):{' '}
-                                <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                                  {reuploadVerificationSummary.dibiarkanMatched} sudah match di Web SERUTI ✓
+                                <span className="font-semibold text-teal-700 dark:text-teal-300">
+                                  {reuploadVerificationSummary.dibiarkanMatched} Dibiarkan · Catatan Sesuai (#KODE ✓)
                                 </span>
-                                {reuploadVerificationSummary.dibiarkanUnmatched > 0 ? (
+                                {reuploadVerificationSummary.dibiarkanFormatWrong > 0 ? (
+                                  <>
+                                    {' · '}
+                                    <span className="font-semibold text-orange-700 dark:text-orange-400">
+                                      {reuploadVerificationSummary.dibiarkanFormatWrong} Format Catatan Tidak Sesuai
+                                    </span>
+                                  </>
+                                ) : null}
+                                {reuploadVerificationSummary.dibiarkanEmptyWeb > 0 ? (
                                   <>
                                     {' · '}
                                     <span className="font-semibold text-rose-600 dark:text-rose-400">
-                                      {reuploadVerificationSummary.dibiarkanUnmatched} belum ditulis tag #KODE di Web SERUTI
+                                      {reuploadVerificationSummary.dibiarkanEmptyWeb} Belum Ada di Web SERUTI
                                     </span>
                                   </>
                                 ) : null}
@@ -1497,6 +1705,149 @@ export function AdminTab({
                   </button>
                 </section>
               )}
+
+              {/* 5-Version Automatic Snapshot History & Safe Rollback Mitigation */}
+              <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/70 text-[#0284C7] dark:text-sky-400 inline-flex items-center justify-center shrink-0">
+                        <History className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          Riwayat Versi &amp; Pemulihan Data (Maks. {MAX_SNAPSHOTS_PER_QUARTER} Versi Terakhir)
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Mitigasi otomatis jika terjadi kesalahan upload tarikan anomali atau sinkronisasi alokasi pada{' '}
+                          <strong className="text-slate-700 dark:text-slate-200">
+                            {selectedQuarter.label}
+                          </strong>
+                          .
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={snapshotsLoading || Boolean(restoringSnapshotId)}
+                    onClick={() => void loadSnapshots(selectedQuarter.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#08101A] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer self-start sm:self-auto"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${snapshotsLoading ? 'animate-spin' : ''}`} />
+                    Muat Ulang Riwayat
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 p-3.5 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 leading-relaxed">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Cara Kerja Mitigasi Anti-Hilang Progres PML:
+                    </p>
+                    <p>
+                      Setiap kali Admin mengunggah tarikan anomali (Gabung, Sync Blok Catatan, maupun Timpa) atau menyinkronkan alokasi, sistem otomatis mencadangkan seluruh kondisi data sebelumnya hingga <strong>{MAX_SNAPSHOTS_PER_QUARTER} versi terakhir</strong>. Saat memilih <strong>Pulihkan Versi Ini</strong>, tersedia mode <strong>Jaga Konfirmasi PML Terbaru</strong> agar status &amp; catatan yang sudah dikerjakan PML setelah salah upload tetap aman, dan kondisi sebelum pemulihan ikut dicadangkan lagi secara otomatis.
+                    </p>
+                  </div>
+                </div>
+
+                {restoringSnapshotId && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-medium text-[#0369A1] dark:text-sky-300">
+                      <span>Sedang memulihkan versi data &amp; menjaga progres PML...</span>
+                      <span className="font-data">{restoreProgressPct}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-[#0284C7] transition-all duration-200"
+                        style={{ width: `${restoreProgressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {snapshotsLoading ? (
+                  <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Memuat riwayat cadangan versi...
+                  </div>
+                ) : snapshots.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#08101A] p-5 text-center space-y-1">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Belum ada riwayat cadangan pada {selectedQuarter.label}
+                    </p>
+                    <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                      Cadangan otomatis akan tercatat setiap kali Admin mengunggah pembaruan tarikan anomali atau alokasi pada triwulan yang sudah memiliki data.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Versi</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Waktu Cadangan</th>
+                          <th className="py-2.5 px-3">Keterangan Aksi</th>
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Total Baris</th>
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Terkonfirmasi PML</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Oleh</th>
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {snapshots.map((snap) => {
+                          const isBusy = restoringSnapshotId === snap.id;
+                          return (
+                            <tr
+                              key={snap.id}
+                              className="hover:bg-sky-50/40 dark:hover:bg-slate-800/35 transition-colors"
+                            >
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 font-data text-[11px] font-bold text-[#0369A1] dark:text-sky-300">
+                                  v{snap.dataVersion}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap font-data text-[11px] text-slate-600 dark:text-slate-300">
+                                {snap.createdAt
+                                  ? new Date(snap.createdAt).toLocaleString('id-ID', {
+                                      day: '2-digit',
+                                      month: 'short',
+                                      year: 'numeric',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200 font-medium">
+                                {snap.actionLabel}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-data font-semibold text-slate-700 dark:text-slate-200">
+                                {snap.anomalyCount}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-data font-semibold text-emerald-700 dark:text-emerald-400">
+                                {snap.confirmedCount}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                                {snap.createdBy || '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(restoringSnapshotId) || committing}
+                                  onClick={() => void handleRestoreSnapshot(snap)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 disabled:opacity-45 text-amber-900 dark:text-amber-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                                  {isBusy ? 'Memulihkan...' : 'Pulihkan Versi Ini'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             </>
           )}
         </div>
@@ -2311,18 +2662,32 @@ export function AdminTab({
                   <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                     Nama PML {newRoleInput === 'pml' ? '(Wajib)' : '(Opsional)'}
                   </label>
-                  <input
-                    type="text"
-                    list="known-pmls-list"
+                  <RoundedSelect
+                    searchable
                     disabled={newRoleInput !== 'pml'}
                     value={newRoleInput === 'pml' ? newOfficerInput : ''}
-                    onChange={(e) => setNewOfficerInput(e.target.value)}
+                    onChange={(val) => setNewOfficerInput(val)}
                     placeholder={
-                      newRoleInput === 'pml'
-                        ? 'Pilih / ketik nama PML...'
-                        : 'Tidak diperlukan'
+                      newRoleInput !== 'pml'
+                        ? 'Tidak diperlukan'
+                        : knownPmlNames.length > 0
+                        ? 'Pilih nama PML...'
+                        : 'Belum ada PML di dataset'
                     }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                    ariaLabel="Pilih nama PML dari dataset"
+                    options={[
+                      {
+                        value: '',
+                        label:
+                          knownPmlNames.length > 0
+                            ? '— Pilih nama PML —'
+                            : 'Belum ada data PML',
+                      },
+                      ...knownPmlNames.map((name) => ({
+                        value: name,
+                        label: name,
+                      })),
+                    ]}
                   />
                 </div>
               </div>
@@ -2510,27 +2875,60 @@ export function AdminTab({
                               ]}
                             />
                           </td>
-                          <td className="py-3 px-4">
-                            <input
-                              type="text"
-                              list="known-pmls-list"
+                          <td className="py-3 px-4 min-w-[230px]">
+                            <RoundedSelect
+                              searchable
                               disabled={draft.role !== 'pml'}
                               value={draft.role === 'pml' ? draft.officerName : ''}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setEmailDrafts((prev) => ({
                                   ...prev,
                                   [entry.id]: {
                                     ...draft,
-                                    officerName: e.target.value,
+                                    officerName: val,
                                   },
                                 }))
                               }
                               placeholder={
-                                draft.role === 'pml'
-                                  ? 'Pilih / ketik nama PML...'
-                                  : 'Tidak perlu mapping'
+                                draft.role !== 'pml'
+                                  ? 'Tidak perlu mapping'
+                                  : knownPmlNames.length > 0
+                                  ? 'Pilih nama PML...'
+                                  : 'Belum ada PML di dataset'
                               }
-                              className="w-full max-w-xs px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 disabled:opacity-45"
+                              ariaLabel={`Mapping nama PML untuk ${entry.email}`}
+                              className="w-full max-w-xs"
+                              options={(() => {
+                                const opts: { value: string; label: string; hint?: string }[] = [
+                                  {
+                                    value: '',
+                                    label:
+                                      knownPmlNames.length > 0
+                                        ? '— Pilih nama PML —'
+                                        : 'Belum ada data PML',
+                                  },
+                                  ...knownPmlNames.map((name) => ({
+                                    value: name,
+                                    label: name,
+                                  })),
+                                ];
+                                if (
+                                  draft.role === 'pml' &&
+                                  draft.officerName &&
+                                  !knownPmlNames.some(
+                                    (n) =>
+                                      n.toLowerCase() ===
+                                      draft.officerName.toLowerCase()
+                                  )
+                                ) {
+                                  opts.splice(1, 0, {
+                                    value: draft.officerName,
+                                    label: draft.officerName,
+                                    hint: '(tersimpan)',
+                                  });
+                                }
+                                return opts;
+                              })()}
                             />
                           </td>
                           <td className="py-3 px-4 text-center whitespace-nowrap">
@@ -2563,12 +2961,6 @@ export function AdminTab({
                 </table>
               </div>
             )}
-
-            <datalist id="known-pmls-list">
-              {knownPmlNames.map((n) => (
-                <option key={n} value={n} />
-              ))}
-            </datalist>
           </section>
         </div>
       )}

@@ -1280,7 +1280,13 @@ export function exportAnomaliesFile(
     const pulledNote = extractPulledWebSerutiNote(r.anomalyDescription);
     const matchInfo = checkWebSerutiNoteMatch(r.anomalyCode, r.anomalyDescription);
     const verifLabel =
-      matchInfo.status === 'matched'
+      r.status === 'dibiarkan'
+        ? matchInfo.status === 'matched'
+          ? `Dibiarkan · Catatan Sesuai (${matchInfo.expectedTag} ada di Web SERUTI)`
+          : matchInfo.status === 'missing_tag'
+          ? `Dibiarkan · Format Catatan Tidak Sesuai (Belum ada ${matchInfo.expectedTag})`
+          : `Dibiarkan · Belum Ada Catatan di Web SERUTI`
+        : matchInfo.status === 'matched'
         ? `Sesuai (${matchInfo.expectedTag} ada di Web SERUTI)`
         : matchInfo.status === 'missing_tag'
         ? `Belum ada tag ${matchInfo.expectedTag} di Web SERUTI`
@@ -1305,7 +1311,7 @@ export function exportAnomaliesFile(
       Status_Konfirmasi: getStatusLabel(r.status),
       Catatan_Konfirmasi_EsSerutI: String(r.confirmationNote || ''),
       Dikonfirmasi_Oleh: String(r.confirmedBy || ''),
-      Waktu_Konfirmasi: r.confirmedAt ? r.confirmedAt.toDate().toISOString() : '',
+      Waktu_Konfirmasi: r.confirmedAt ? String(r.confirmedAt) : '',
     };
   });
 

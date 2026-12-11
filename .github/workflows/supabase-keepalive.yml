@@ -1,0 +1,32 @@
+name: Supabase Keep-Alive Ping
+
+# Mencegah auto-pause 7 hari pada Supabase Free Plan saat jeda antar periode pengecekan.
+# Tambahkan dua GitHub Repository Secrets di Settings -> Secrets and variables -> Actions:
+#   - SUPABASE_URL       (contoh: https://xxxx.supabase.co)
+#   - SUPABASE_ANON_KEY  (public anon key dari Supabase Project Settings -> API)
+on:
+  schedule:
+    # Berjalan otomatis setiap 4 hari pukul 02:00 UTC (09:00 WIB)
+    - cron: '0 2 */4 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase keep-alive RPC
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL atau SUPABASE_ANON_KEY belum diisi di GitHub Secrets."
+            exit 1
+          fi
+          curl -fsSL -X POST "${SUPABASE_URL}/rest/v1/rpc/ping_keepalive" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}'
+          echo ""
+          echo "Supabase keep-alive ping berhasil."

@@ -20,14 +20,16 @@ import {
   MapPin,
   MousePointerClick,
   Pencil,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Tag,
   User,
   UserCheck,
   X,
 } from 'lucide-react';
 import { exportAnomaliesFile } from '../lib/excelEngine';
-import { submitAnomalyDecision } from '../lib/serutiService';
+import { resetAnomalyStatus, submitAnomalyDecision } from '../lib/serutiService';
 import { promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
   canEditAnomaly,
@@ -35,17 +37,25 @@ import {
   compareAnomaliesByRuta,
   FIELD_LIMITS,
   formatWebSerutiNote,
+  getAnomalyDisplayStatus,
   getStatusLabel,
   parseDynamicValuePairs,
   stripWebSerutiPrefix,
   type AnomalyGuide,
   type AnomalyRecord,
   type AnomalyStatus,
+  type AnomalyVerificationDisplayCode,
   type QuarterPeriod,
   type UserProfile,
 } from '../types/seruti';
 import { parseGuideExplanation } from '../data/officialSerutiGuides';
 import { RoundedSelect } from './RoundedSelect';
+
+export type WorkbenchStatusFilter =
+  | 'all'
+  | AnomalyStatus
+  | 'dibiarkan_sesuai'
+  | 'dibiarkan_belum_sesuai';
 
 export interface WorkbenchFilterState {
   search: string;
@@ -55,7 +65,7 @@ export interface WorkbenchFilterState {
   kecamatan: string;
   nks: string;
   namaKrt: string;
-  status: 'all' | AnomalyStatus;
+  status: WorkbenchStatusFilter;
 }
 
 interface WorkbenchTabProps {
@@ -85,6 +95,9 @@ interface RutaGroup {
   belumCount: number;
   diperbaikiCount: number;
   dibiarkanCount: number;
+  dibiarkanSesuaiCount: number;
+  dibiarkanFormatSalahCount: number;
+  dibiarkanBelumWebCount: number;
 }
 
 const RUTA_PAGE_SIZE = 35;
@@ -95,6 +108,21 @@ function statusChipClasses(status: AnomalyStatus): string {
       return 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300';
     case 'dibiarkan':
       return 'border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300';
+    default:
+      return 'border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300';
+  }
+}
+
+function displayStatusChipClasses(code: AnomalyVerificationDisplayCode): string {
+  switch (code) {
+    case 'diperbaiki':
+      return 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300';
+    case 'dibiarkan_sesuai':
+      return 'border-teal-200 dark:border-teal-800/80 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300';
+    case 'dibiarkan_format_tidak_sesuai':
+      return 'border-orange-300 dark:border-orange-700/80 bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300';
+    case 'dibiarkan_belum_web':
+      return 'border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300';
     default:
       return 'border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300';
   }
@@ -192,12 +220,28 @@ export function WorkbenchTab({
     };
   }, [anomalies]);
 
-  // Filter and sort naturally by NKS -> NuRT (1..10) -> Kode Anomali
+  // Filter and sort naturally by NKS -> NURT (1..10) -> Kode Anomali
   const filteredRows = useMemo(() => {
     const q = filters.search.trim().toLowerCase();
     return anomalies
       .filter((a) => {
-        if (filters.status !== 'all' && a.status !== filters.status) return false;
+        if (filters.status === 'dibiarkan_sesuai') {
+          if (
+            a.status !== 'dibiarkan' ||
+            checkWebSerutiNoteMatch(a.anomalyCode, a.anomalyDescription).status !== 'matched'
+          ) {
+            return false;
+          }
+        } else if (filters.status === 'dibiarkan_belum_sesuai') {
+          if (
+            a.status !== 'dibiarkan' ||
+            checkWebSerutiNoteMatch(a.anomalyCode, a.anomalyDescription).status === 'matched'
+          ) {
+            return false;
+          }
+        } else if (filters.status !== 'all' && a.status !== filters.status) {
+          return false;
+        }
         if (filters.pml && a.pmlName.toLowerCase() !== filters.pml.toLowerCase()) {
           return false;
         }
@@ -222,7 +266,7 @@ export function WorkbenchTab({
       .sort(compareAnomaliesByRuta);
   }, [anomalies, filters]);
 
-  // Group filtered anomalies by 1 Ruta (NKS + NuRT), already naturally sorted NKS -> NuRT 1..10
+  // Group filtered anomalies by 1 Ruta (NKS + NURT), already naturally sorted NKS -> NURT 1..10
   const rutaGroups = useMemo<RutaGroup[]>(() => {
     const map = new Map<string, RutaGroup>();
     for (const row of filteredRows) {
@@ -243,6 +287,9 @@ export function WorkbenchTab({
           belumCount: 0,
           diperbaikiCount: 0,
           dibiarkanCount: 0,
+          dibiarkanSesuaiCount: 0,
+          dibiarkanFormatSalahCount: 0,
+          dibiarkanBelumWebCount: 0,
         };
         map.set(key, group);
       }
@@ -253,6 +300,10 @@ export function WorkbenchTab({
       } else if (row.status === 'dibiarkan') {
         group.dibiarkanCount += 1;
         group.selesaiCount += 1;
+        const disp = getAnomalyDisplayStatus(row);
+        if (disp.code === 'dibiarkan_sesuai') group.dibiarkanSesuaiCount += 1;
+        else if (disp.code === 'dibiarkan_format_tidak_sesuai') group.dibiarkanFormatSalahCount += 1;
+        else group.dibiarkanBelumWebCount += 1;
       } else {
         group.belumCount += 1;
       }
@@ -272,6 +323,84 @@ export function WorkbenchTab({
       rutaCount: rutaGroups.length,
     };
   }, [filteredRows, rutaGroups.length]);
+
+  const statusFilterDisplayLabel = (val: WorkbenchFilterState['status']): string => {
+    switch (val) {
+      case 'belum_diperiksa':
+        return 'Belum Dikerjakan';
+      case 'diperbaiki':
+        return 'Diperbaiki';
+      case 'dibiarkan':
+        return 'Dibiarkan (Semua)';
+      case 'dibiarkan_sesuai':
+        return 'Dibiarkan · Catatan Sesuai';
+      case 'dibiarkan_belum_sesuai':
+        return 'Dibiarkan · Format/Catatan Belum Sesuai';
+      default:
+        return 'Semua Status';
+    }
+  };
+
+  const activeFiltersList = useMemo(() => {
+    const items: Array<{ key: string; label: string; clear: () => void }> = [];
+    if (filters.search.trim()) {
+      items.push({
+        key: 'search',
+        label: `Cari: "${filters.search.trim()}"`,
+        clear: () => onChangeFilters({ ...filters, search: '' }),
+      });
+    }
+    if (filters.pml) {
+      items.push({
+        key: 'pml',
+        label: `PML: ${filters.pml}`,
+        clear: () => onChangeFilters({ ...filters, pml: '' }),
+      });
+    }
+    if (filters.pcl) {
+      items.push({
+        key: 'pcl',
+        label: `PCL: ${filters.pcl}`,
+        clear: () => onChangeFilters({ ...filters, pcl: '' }),
+      });
+    }
+    if (filters.anomalyCode) {
+      items.push({
+        key: 'anomalyCode',
+        label: `Kode: ${filters.anomalyCode}`,
+        clear: () => onChangeFilters({ ...filters, anomalyCode: '' }),
+      });
+    }
+    if (filters.kecamatan) {
+      items.push({
+        key: 'kecamatan',
+        label: `Wilayah: ${filters.kecamatan}`,
+        clear: () => onChangeFilters({ ...filters, kecamatan: '' }),
+      });
+    }
+    if (filters.nks) {
+      items.push({
+        key: 'nks',
+        label: `NKS: ${filters.nks}`,
+        clear: () => onChangeFilters({ ...filters, nks: '' }),
+      });
+    }
+    if (filters.namaKrt) {
+      items.push({
+        key: 'namaKrt',
+        label: `KRT: ${filters.namaKrt}`,
+        clear: () => onChangeFilters({ ...filters, namaKrt: '' }),
+      });
+    }
+    if (filters.status !== 'all') {
+      items.push({
+        key: 'status',
+        label: `Status: ${statusFilterDisplayLabel(filters.status)}`,
+        clear: () => onChangeFilters({ ...filters, status: 'all' }),
+      });
+    }
+    return items;
+  }, [filters, onChangeFilters]);
 
   const totalPages = Math.max(1, Math.ceil(rutaGroups.length / RUTA_PAGE_SIZE));
 
@@ -565,7 +694,85 @@ export function WorkbenchTab({
         text:
           err instanceof Error
             ? err.message
-            : 'Terjadi kesalahan saat menyimpan ke Firestore.',
+            : 'Terjadi kesalahan saat menyimpan ke Supabase.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetStatus = async () => {
+    if (!activeRecord || !activeRuta || !quarter) return;
+
+    if (!editPerm.allowed) {
+      await veritySwal({
+        icon: 'info',
+        title: 'Mode Lihat Saja',
+        text: editPerm.reason || 'Anda tidak memiliki hak untuk mereset status anomali ini.',
+      });
+      return;
+    }
+
+    if (hasAdminUpdate) {
+      const res = await veritySwal({
+        icon: 'warning',
+        title: 'Ada Pembaruan Data dari Admin',
+        text: 'Admin baru saja memperbarui data triwulan ini. Muat ulang data terlebih dahulu agar perubahan Anda tidak tertimpa.',
+        confirmButtonText: 'Muat Ulang Data',
+        showCancelButton: true,
+        cancelButtonText: 'Nanti',
+      });
+      if (res.isConfirmed) {
+        setActiveRutaKey(null);
+        setActiveAnomalyId(null);
+        await onReloadNow();
+      }
+      return;
+    }
+
+    const confirmReset = await veritySwal({
+      icon: 'warning',
+      title: 'Reset Status ke Belum Dikerjakan?',
+      html: `<div class="text-left text-xs leading-relaxed space-y-2">
+        <p>Konfirmasi pemeriksaan untuk <strong>NKS ${escapeHtml(activeRecord.nks)} · NURT ${escapeHtml(activeRecord.noRuta)} · ${escapeHtml(activeRecord.anomalyCode.toUpperCase())}</strong> akan dihapus dan statusnya dikembalikan menjadi <strong>Belum Dikerjakan</strong>.</p>
+        <p class="opacity-80">Isi catatan hasil tarikan Web SERUTI tidak berubah; hanya keputusan &amp; catatan pemeriksaan PML di Es Serut-I yang direset.</p>
+      </div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Reset Status',
+      cancelButtonText: 'Batal',
+    });
+
+    if (!confirmReset.isConfirmed) return;
+
+    setSaving(true);
+    try {
+      await resetAnomalyStatus(activeRecord.id);
+
+      const patched: AnomalyRecord = {
+        ...activeRecord,
+        status: 'belum_diperiksa',
+        correctedValue: '',
+        confirmationNote: '',
+        confirmedBy: '',
+        confirmedByUid: '',
+        confirmedAt: null,
+      };
+      onRecordUpdated(patched);
+      setDecision(null);
+      setRawNote('');
+      setIsEditing(true);
+      void showToast(
+        'success',
+        `Status NKS ${activeRecord.nks} · NURT ${activeRecord.noRuta} (${activeRecord.anomalyCode.toUpperCase()}) berhasil direset ke Belum Dikerjakan.`
+      );
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Mereset Status',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Terjadi kesalahan saat mereset status anomali.',
       });
     } finally {
       setSaving(false);
@@ -617,11 +824,11 @@ export function WorkbenchTab({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Header Row with Chip Summary */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    <div className="flex flex-col gap-3.5 md:h-[calc(100vh-144px)]">
+      {/* Sticky / Pinned Header Row with Chip Summary */}
+      <div className="shrink-0 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="space-y-1.5">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             Pemeriksaan Anomali per Rumah Tangga
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -664,24 +871,45 @@ export function WorkbenchTab({
         </div>
       </div>
 
-      {/* Multi-Dimensional Filter Panel (All Dropdowns including Status!) */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-4 space-y-3">
+      {/* Pinned Multi-Dimensional Filter Panel with Active Dropdown Indicators */}
+      <section className="shrink-0 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-3.5 space-y-2.5 shadow-[0_2px_10px_-6px_rgba(15,23,42,0.12)]">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2.5">
           <div className="xl:col-span-4 relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search
+              className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+                filters.search.trim()
+                  ? 'text-[#0284C7] dark:text-sky-400'
+                  : 'text-slate-400'
+              }`}
+            />
             <input
               type="text"
               value={filters.search}
               onChange={(e) => onChangeFilters({ ...filters, search: e.target.value })}
               placeholder="Cari NKS, NURT, Nama KRT, kode..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/20 focus:border-[#0284C7]"
+              className={`w-full pl-9 pr-8 py-2 rounded-xl border text-xs placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/20 focus:border-[#0284C7] transition-colors ${
+                filters.search.trim()
+                  ? 'border-[#0284C7] dark:border-sky-500 bg-sky-50/70 dark:bg-sky-950/35 text-[#0369A1] dark:text-sky-100 font-medium'
+                  : 'border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-slate-900 dark:text-slate-100'
+              }`}
             />
+            {filters.search.trim() && (
+              <button
+                type="button"
+                onClick={() => onChangeFilters({ ...filters, search: '' })}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-sky-600 dark:text-sky-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label="Hapus pencarian"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Primary Dropdown: PML */}
           <RoundedSelect
             className="xl:col-span-3"
             value={filters.pml}
+            active={Boolean(filters.pml)}
             onChange={(val) => onChangeFilters({ ...filters, pml: val })}
             searchable
             ariaLabel="Filter PML"
@@ -703,6 +931,7 @@ export function WorkbenchTab({
           <RoundedSelect
             className="xl:col-span-2"
             value={filters.pcl}
+            active={Boolean(filters.pcl)}
             onChange={(val) => onChangeFilters({ ...filters, pcl: val })}
             searchable
             ariaLabel="Filter PCL"
@@ -715,6 +944,7 @@ export function WorkbenchTab({
           <RoundedSelect
             className="xl:col-span-3"
             value={filters.anomalyCode}
+            active={Boolean(filters.anomalyCode)}
             onChange={(val) => onChangeFilters({ ...filters, anomalyCode: val })}
             searchable
             ariaLabel="Filter kode anomali"
@@ -728,6 +958,7 @@ export function WorkbenchTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <RoundedSelect
             value={filters.kecamatan}
+            active={Boolean(filters.kecamatan)}
             onChange={(val) => onChangeFilters({ ...filters, kecamatan: val })}
             searchable
             ariaLabel="Filter wilayah"
@@ -739,6 +970,7 @@ export function WorkbenchTab({
 
           <RoundedSelect
             value={filters.nks}
+            active={Boolean(filters.nks)}
             onChange={(val) => onChangeFilters({ ...filters, nks: val })}
             searchable
             ariaLabel="Filter NKS"
@@ -750,6 +982,7 @@ export function WorkbenchTab({
 
           <RoundedSelect
             value={filters.namaKrt}
+            active={Boolean(filters.namaKrt)}
             onChange={(val) => onChangeFilters({ ...filters, namaKrt: val })}
             searchable
             ariaLabel="Filter Nama KRT"
@@ -761,6 +994,7 @@ export function WorkbenchTab({
 
           <RoundedSelect
             value={filters.status}
+            active={filters.status !== 'all'}
             onChange={(val) =>
               onChangeFilters({
                 ...filters,
@@ -772,94 +1006,107 @@ export function WorkbenchTab({
               { value: 'all', label: 'Semua Status' },
               { value: 'belum_diperiksa', label: 'Belum Dikerjakan' },
               { value: 'diperbaiki', label: 'Diperbaiki' },
-              { value: 'dibiarkan', label: 'Dibiarkan' },
+              { value: 'dibiarkan', label: 'Dibiarkan (Semua)' },
+              { value: 'dibiarkan_sesuai', label: 'Dibiarkan · Catatan Sesuai (#KODE ✓)' },
+              { value: 'dibiarkan_belum_sesuai', label: 'Dibiarkan · Format/Catatan Belum Sesuai' },
             ]}
           />
         </div>
 
-        {(isPmlUser && userProfile.officerName) ||
-        filters.search ||
-        filters.pml ||
-        filters.pcl ||
-        filters.anomalyCode ||
-        filters.kecamatan ||
-        filters.nks ||
-        filters.namaKrt ||
-        filters.status !== 'all' ? (
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
-            {isPmlUser && userProfile.officerName && (
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeFilters({
-                    ...filters,
-                    pml:
-                      filters.pml.toLowerCase() ===
-                      userProfile.officerName.toLowerCase()
-                        ? ''
-                        : userProfile.officerName,
-                  })
-                }
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-                  filters.pml.toLowerCase() ===
-                  userProfile.officerName.toLowerCase()
-                    ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-cyan-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                {filters.pml.toLowerCase() === userProfile.officerName.toLowerCase()
-                  ? `PML Saya: ${userProfile.officerName} (Klik untuk Lihat Semua PML)`
-                  : `Filter PML Saya (${userProfile.officerName})`}
-              </button>
-            )}
-            {(filters.search ||
-              filters.pml ||
-              filters.pcl ||
-              filters.anomalyCode ||
-              filters.kecamatan ||
-              filters.nks ||
-              filters.namaKrt ||
-              filters.status !== 'all') && (
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeFilters({
-                    search: '',
-                    pml: '',
-                    pcl: '',
-                    anomalyCode: '',
-                    kecamatan: '',
-                    nks: '',
-                    namaKrt: '',
-                    status: 'all',
-                  })
-                }
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
-              >
-                Reset Filter
-              </button>
-            )}
+        {((isPmlUser && userProfile.officerName) || activeFiltersList.length > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeFiltersList.length > 0 && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-100/90 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-[11px] font-bold text-[#0369A1] dark:text-sky-300">
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Filter Aktif ({activeFiltersList.length})
+                  </span>
+                  {activeFiltersList.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={item.clear}
+                      title="Klik untuk menghapus filter ini"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/80 dark:bg-sky-950/35 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[11px] font-medium text-[#0369A1] dark:text-sky-200 transition-colors cursor-pointer"
+                    >
+                      <span className="max-w-[190px] truncate">{item.label}</span>
+                      <X className="w-3 h-3 shrink-0 opacity-75" />
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              {isPmlUser && userProfile.officerName && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeFilters({
+                      ...filters,
+                      pml:
+                        filters.pml.toLowerCase() ===
+                        userProfile.officerName.toLowerCase()
+                          ? ''
+                          : userProfile.officerName,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    filters.pml.toLowerCase() ===
+                    userProfile.officerName.toLowerCase()
+                      ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-cyan-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  {filters.pml.toLowerCase() === userProfile.officerName.toLowerCase()
+                    ? `PML Saya: ${userProfile.officerName}`
+                    : `Filter PML Saya (${userProfile.officerName})`}
+                </button>
+              )}
+              {activeFiltersList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeFilters({
+                      search: '',
+                      pml: '',
+                      pcl: '',
+                      anomalyCode: '',
+                      kecamatan: '',
+                      nks: '',
+                      namaKrt: '',
+                      status: 'all',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset Semua Filter
+                </button>
+              )}
+            </div>
           </div>
-        ) : null}
+        )}
       </section>
 
-      {/* Per-Ruta Grouped Table Sorted Strictly by NKS -> NuRT (1..10) */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] overflow-hidden">
+      {/* Per-Ruta Grouped Table with Independent Table-Only Scrollbar & Sticky Column Headers */}
+      <section className="flex-1 min-h-[320px] max-h-[68vh] md:max-h-none rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] flex flex-col overflow-hidden">
         {paginatedRutas.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
+          <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
             <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
               Tidak ada ruta anomali pada filter ini
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Ubah filter PML/PCL, status, atau klik Reset untuk melihat seluruh data.
+              Ubah filter PML/PCL, status, atau klik Reset Semua Filter untuk melihat seluruh data.
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="flex-1 overflow-auto overscroll-contain">
             <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-[#09121F] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              <thead className="sticky top-0 z-10 bg-sky-50 dark:bg-[#09121F] shadow-[0_1px_0_0_rgba(226,232,240,0.95)] dark:shadow-[0_1px_0_0_rgba(30,41,59,0.95)]">
+                <tr className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   <th className="py-3 px-4 text-center whitespace-nowrap">NKS</th>
                   <th className="py-3 px-3 text-center whitespace-nowrap">NURT</th>
                   <th className="py-3 px-3 whitespace-nowrap">Nama KRT & Wilayah</th>
@@ -880,13 +1127,15 @@ export function WorkbenchTab({
                   const rutaNotes = group.items
                     .filter((i) => i.status === 'dibiarkan' && i.confirmationNote.trim())
                     .map((i) => i.confirmationNote.trim());
-                  const singleUniformStatus =
-                    group.items.length === group.belumCount
-                      ? 'belum_diperiksa'
-                      : group.items.length === group.diperbaikiCount
-                      ? 'diperbaiki'
-                      : group.items.length === group.dibiarkanCount
-                      ? 'dibiarkan'
+                  const firstDisplayStatus = group.items[0]
+                    ? getAnomalyDisplayStatus(group.items[0])
+                    : null;
+                  const allSameDisplayStatus =
+                    firstDisplayStatus &&
+                    group.items.every(
+                      (item) => getAnomalyDisplayStatus(item).code === firstDisplayStatus.code
+                    )
+                      ? firstDisplayStatus
                       : null;
 
                   return (
@@ -920,10 +1169,7 @@ export function WorkbenchTab({
                             const artChip = pairs.find((p) =>
                               /^(r301|no_urut_art)$/i.test(p.key)
                             );
-                            const webMatch = checkWebSerutiNoteMatch(
-                              item.anomalyCode,
-                              item.anomalyDescription
-                            );
+                            const disp = getAnomalyDisplayStatus(item);
                             return (
                               <button
                                 key={item.id}
@@ -932,13 +1178,9 @@ export function WorkbenchTab({
                                   e.stopPropagation();
                                   openRuta(group, item);
                                 }}
-                                title={`${item.anomalyCode.toUpperCase()} · ${getStatusLabel(item.status)}${
-                                  webMatch.status === 'matched'
-                                    ? ` · Terverifikasi ${webMatch.expectedTag} di Web SERUTI`
-                                    : ''
-                                } · ${item.initialValue}`}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-data text-[11px] font-semibold transition-transform hover:scale-[1.03] cursor-pointer ${statusChipClasses(
-                                  item.status
+                                title={`${item.anomalyCode.toUpperCase()} · ${disp.label} · ${disp.detail} · ${item.initialValue}`}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-data text-[11px] font-semibold transition-transform hover:scale-[1.03] cursor-pointer ${displayStatusChipClasses(
+                                  disp.code
                                 )}`}
                               >
                                 <span>{item.anomalyCode.toUpperCase()}</span>
@@ -947,10 +1189,15 @@ export function WorkbenchTab({
                                     (ART {artChip.value})
                                   </span>
                                 )}
-                                {webMatch.status === 'matched' ? (
+                                {disp.code === 'dibiarkan_sesuai' ? (
                                   <BadgeCheck
-                                    className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
-                                    aria-label="Sesuai di Web SERUTI"
+                                    className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400"
+                                    aria-label="Catatan Web SERUTI sesuai"
+                                  />
+                                ) : disp.code === 'dibiarkan_format_tidak_sesuai' ? (
+                                  <AlertCircle
+                                    className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400"
+                                    aria-label="Format catatan Web SERUTI tidak sesuai"
                                   />
                                 ) : item.status !== 'belum_diperiksa' ? (
                                   <Check className="w-3 h-3" />
@@ -977,37 +1224,67 @@ export function WorkbenchTab({
                         )}
                       </td>
                       <td className="py-3 px-3 text-center">
-                        {singleUniformStatus ? (
+                        {allSameDisplayStatus ? (
                           <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${statusChipClasses(
-                              singleUniformStatus
+                            title={allSameDisplayStatus.detail}
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
+                              allSameDisplayStatus.code
                             )}`}
                           >
-                            {getStatusLabel(singleUniformStatus)}
+                            {allSameDisplayStatus.code === 'dibiarkan_sesuai' && (
+                              <BadgeCheck className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            {allSameDisplayStatus.code === 'dibiarkan_format_tidak_sesuai' && (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            {allSameDisplayStatus.label}
                           </span>
                         ) : (
                           <div className="inline-flex flex-wrap items-center justify-center gap-1">
                             {group.diperbaikiCount > 0 && (
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
                                   'diperbaiki'
                                 )}`}
                               >
                                 Diperbaiki ({group.diperbaikiCount})
                               </span>
                             )}
-                            {group.dibiarkanCount > 0 && (
+                            {group.dibiarkanSesuaiCount > 0 && (
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
-                                  'dibiarkan'
+                                title="Dibiarkan dengan format #KODE sudah sesuai di Web SERUTI"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
+                                  'dibiarkan_sesuai'
                                 )}`}
                               >
-                                Dibiarkan ({group.dibiarkanCount})
+                                <BadgeCheck className="w-3 h-3" />
+                                Dibiarkan · Sesuai ({group.dibiarkanSesuaiCount})
+                              </span>
+                            )}
+                            {group.dibiarkanFormatSalahCount > 0 && (
+                              <span
+                                title="Diisi Dibiarkan oleh PML, namun blok catatan Web SERUTI belum memuat tag #KODE"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
+                                  'dibiarkan_format_tidak_sesuai'
+                                )}`}
+                              >
+                                <AlertCircle className="w-3 h-3" />
+                                Format Salah ({group.dibiarkanFormatSalahCount})
+                              </span>
+                            )}
+                            {group.dibiarkanBelumWebCount > 0 && (
+                              <span
+                                title="Diisi Dibiarkan oleh PML, namun blok catatan Web SERUTI masih kosong"
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
+                                  'dibiarkan_belum_web'
+                                )}`}
+                              >
+                                Dibiarkan · Belum Web ({group.dibiarkanBelumWebCount})
                               </span>
                             )}
                             {group.belumCount > 0 && (
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${displayStatusChipClasses(
                                   'belum_diperiksa'
                                 )}`}
                               >
@@ -1060,9 +1337,9 @@ export function WorkbenchTab({
           </div>
         )}
 
-        {/* Client Pagination */}
+        {/* Client Pagination pinned to bottom of table card */}
         {rutaGroups.length > RUTA_PAGE_SIZE && (
-          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#09121F] flex items-center justify-between gap-4 text-xs">
+          <div className="shrink-0 px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#09121F] flex items-center justify-between gap-4 text-xs">
             <span className="font-data text-slate-500 dark:text-slate-400">
               Halaman {Math.min(page, totalPages)} / {totalPages} · {rutaGroups.length} ruta ({filteredRows.length} anomali)
             </span>
@@ -1271,17 +1548,22 @@ export function WorkbenchTab({
                         Isi Blok Catatan (Tarikan Web SERUTI)
                       </span>
                       {activeWebNoteCheck?.status === 'matched' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-[10.5px] font-semibold text-teal-800 dark:text-teal-300">
                           <BadgeCheck className="w-3 h-3" />
-                          Sesuai di Web SERUTI ({activeWebNoteCheck.expectedTag})
+                          {activeRecord.status === 'dibiarkan'
+                            ? `Dibiarkan · Catatan Sesuai (${activeWebNoteCheck.expectedTag})`
+                            : `Sesuai di Web SERUTI (${activeWebNoteCheck.expectedTag})`}
                         </span>
                       ) : activeWebNoteCheck?.status === 'missing_tag' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
-                          Belum ada {activeWebNoteCheck.expectedTag} di Web SERUTI
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/50 text-[10.5px] font-semibold text-orange-800 dark:text-orange-300">
+                          <AlertCircle className="w-3 h-3" />
+                          Format Tidak Sesuai (Belum ada {activeWebNoteCheck.expectedTag})
                         </span>
                       ) : (
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
-                          Kosong
+                          {activeRecord.status === 'dibiarkan'
+                            ? 'Belum Ada di Web SERUTI'
+                            : 'Kosong'}
                         </span>
                       )}
                     </div>
@@ -1361,44 +1643,66 @@ export function WorkbenchTab({
 
                   {isAlreadyFilled && !isEditing ? (
                     /* LOCKED READ-ONLY SUMMARY MODE FOR ALREADY-FILLED ANOMALIES */
+                    (() => {
+                      const activeDisplayStatus = getAnomalyDisplayStatus(activeRecord);
+                      const cardTone =
+                        activeDisplayStatus.code === 'diperbaiki'
+                          ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-[#0B221B]'
+                          : activeDisplayStatus.code === 'dibiarkan_sesuai'
+                          ? 'border-teal-200 dark:border-teal-800/70 bg-teal-50/75 dark:bg-[#0B2222]'
+                          : activeDisplayStatus.code === 'dibiarkan_format_tidak_sesuai'
+                          ? 'border-orange-300 dark:border-orange-700/80 bg-orange-50/80 dark:bg-[#26160B]'
+                          : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/75 dark:bg-[#231B0E]';
+                      return (
                     <div className="space-y-3">
-                      <div
-                        className={`rounded-xl border p-4 space-y-2 ${
-                          activeRecord.status === 'diperbaiki'
-                            ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-[#0B221B]'
-                            : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/75 dark:bg-[#231B0E]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
+                      <div className={`rounded-xl border p-4 space-y-2 ${cardTone}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-xs font-bold">
-                            <CheckCircle2
-                              className={`w-4 h-4 shrink-0 ${
-                                activeRecord.status === 'diperbaiki'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            />
+                            {activeDisplayStatus.code === 'dibiarkan_format_tidak_sesuai' ? (
+                              <AlertCircle className="w-4 h-4 shrink-0 text-orange-600 dark:text-orange-400" />
+                            ) : activeDisplayStatus.code === 'dibiarkan_sesuai' ? (
+                              <BadgeCheck className="w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400" />
+                            ) : (
+                              <CheckCircle2
+                                className={`w-4 h-4 shrink-0 ${
+                                  activeRecord.status === 'diperbaiki'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              />
+                            )}
                             <span
                               className={
-                                activeRecord.status === 'diperbaiki'
+                                activeDisplayStatus.code === 'diperbaiki'
                                   ? 'text-emerald-800 dark:text-emerald-200'
+                                  : activeDisplayStatus.code === 'dibiarkan_sesuai'
+                                  ? 'text-teal-900 dark:text-teal-200'
+                                  : activeDisplayStatus.code === 'dibiarkan_format_tidak_sesuai'
+                                  ? 'text-orange-900 dark:text-orange-200'
                                   : 'text-amber-900 dark:text-amber-200'
                               }
                             >
-                              Status Tersimpan: {getStatusLabel(activeRecord.status)}
+                              {activeDisplayStatus.label}
                             </span>
                           </div>
-                          {activeWebNoteCheck?.status === 'matched' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-semibold">
+                          {activeDisplayStatus.code === 'dibiarkan_sesuai' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-600 text-white text-[10px] font-semibold">
                               <BadgeCheck className="w-3 h-3" />
-                              Match Web SERUTI
+                              Match Web SERUTI ({activeDisplayStatus.expectedTag})
                             </span>
-                          )}
+                          ) : activeDisplayStatus.code === 'dibiarkan_format_tidak_sesuai' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-600 text-white text-[10px] font-semibold">
+                              <AlertCircle className="w-3 h-3" />
+                              Format Catatan Tidak Sesuai
+                            </span>
+                          ) : activeDisplayStatus.code === 'dibiarkan_belum_web' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-semibold">
+                              Belum Ada di Web SERUTI
+                            </span>
+                          ) : null}
                         </div>
                         <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                          {activeRecord.status === 'diperbaiki'
-                            ? 'Anomali ini telah dikonfirmasi sudah diubah dan diperbaiki langsung pada platform Web SERUTI.'
-                            : 'Anomali ini dikonfirmasi dibiarkan sesuai kondisi lapangan dengan catatan standar Web SERUTI di bawah ini.'}
+                          {activeDisplayStatus.detail}
                         </p>
                       </div>
 
@@ -1434,6 +1738,8 @@ export function WorkbenchTab({
                         </p>
                       )}
                     </div>
+                      );
+                    })()
                   ) : (
                     /* INTERACTIVE EDIT / NEW FILL MODE WITH CLEAR 2-CARD SELECTION CUE */
                     <>
@@ -1599,59 +1905,76 @@ export function WorkbenchTab({
                   )}
                 </div>
 
-                {/* Action Footer: Edit Button when Saved, Submit Button ONLY when New or Editing */}
-                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
-                  {isAlreadyFilled && isEditing ? (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => syncFormToRecord(activeRecord)}
-                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Batal Edit
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={closePopup}
-                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Tutup
-                    </button>
-                  )}
+                {/* Action Footer: Reset Status & Edit Button when Saved, Submit Button when New or Editing */}
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    {editPerm.allowed && isAlreadyFilled && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleResetStatus()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/35 hover:bg-rose-100 dark:hover:bg-rose-950/65 disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Reset Status
+                      </button>
+                    )}
+                  </div>
 
-                  {editPerm.allowed && isAlreadyFilled && !isEditing && (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditing(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      Edit Konfirmasi
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {isAlreadyFilled && isEditing ? (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => syncFormToRecord(activeRecord)}
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Batal Edit
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={closePopup}
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Tutup
+                      </button>
+                    )}
 
-                  {editPerm.allowed && isEditing && (
-                    <button
-                      type="button"
-                      disabled={saving || !decision}
-                      onClick={() => void handleSaveDecision()}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {saving
-                        ? 'Menyimpan...'
-                        : !decision
-                        ? 'Pilih Status Terlebih Dahulu'
-                        : isAlreadyFilled
-                        ? decision === 'dibiarkan'
-                          ? 'Simpan Perubahan & Salin Catatan'
-                          : 'Simpan Perubahan Diperbaiki'
-                        : decision === 'dibiarkan'
-                        ? 'Simpan & Salin Format Catatan'
-                        : 'Simpan Konfirmasi Diperbaiki'}
-                    </button>
-                  )}
+                    {editPerm.allowed && isAlreadyFilled && !isEditing && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setIsEditing(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Edit Konfirmasi
+                      </button>
+                    )}
+
+                    {editPerm.allowed && isEditing && (
+                      <button
+                        type="button"
+                        disabled={saving || !decision}
+                        onClick={() => void handleSaveDecision()}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {saving
+                          ? 'Menyimpan...'
+                          : !decision
+                          ? 'Pilih Status Terlebih Dahulu'
+                          : isAlreadyFilled
+                          ? decision === 'dibiarkan'
+                            ? 'Simpan Perubahan & Salin Catatan'
+                            : 'Simpan Perubahan Diperbaiki'
+                          : decision === 'dibiarkan'
+                          ? 'Simpan & Salin Format Catatan'
+                          : 'Simpan Konfirmasi Diperbaiki'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

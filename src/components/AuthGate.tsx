@@ -2,6 +2,7 @@ import {
   ArrowRight,
   CheckCircle2,
   CopyCheck,
+  Database,
   LogOut,
   Moon,
   ShieldAlert,
@@ -15,6 +16,7 @@ interface AuthGateProps {
   onSignIn: () => Promise<void>;
   onSignOut?: () => Promise<void>;
   unregisteredEmail?: string | null;
+  supabaseUnconfigured?: boolean;
   signingIn: boolean;
   errorMsg: string | null;
   theme: ThemeMode;
@@ -25,6 +27,7 @@ export function AuthGate({
   onSignIn,
   onSignOut,
   unregisteredEmail,
+  supabaseUnconfigured = false,
   signingIn,
   errorMsg,
   theme,
@@ -33,8 +36,8 @@ export function AuthGate({
   return (
     <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="w-full bg-white dark:bg-[#0D1726] border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-6xl mx-auto px-6 py-3 flex items-center justify-between gap-6">
-          <VerityLogo size="md" showTagline />
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+          <VerityLogo size="md" showTagline taglineClassName="hidden md:block" />
           <button
             type="button"
             onClick={onToggleTheme}
@@ -85,17 +88,54 @@ export function AuthGate({
             <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#101A28] p-4 space-y-1.5">
               <Snowflake className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                Akses Terverifikasi
+                Keamanan RLS Supabase
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Login Google terhubung otomatis ke peran Admin, PML, atau Supervisor.
+                Login Google terverifikasi server dengan Row Level Security ketat per peran.
               </p>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-5">
-          {unregisteredEmail ? (
+          {supabaseUnconfigured ? (
+            <div className="rounded-2xl border border-sky-300 dark:border-sky-800 bg-white dark:bg-[#0D1726] p-7 space-y-4">
+              <div className="w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-[#0284C7] dark:text-cyan-400">
+                <Database className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                  Hubungkan Project Supabase Anda
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Aplikasi sudah siap menggunakan <strong>Supabase PostgreSQL + RLS</strong>. Lengkapi 3 langkah singkat berikut untuk mengaktifkan login dan database Anda:
+                </p>
+              </div>
+              <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2.5 list-decimal pl-4 leading-relaxed">
+                <li>
+                  Buka <strong>Supabase Dashboard → SQL Editor</strong>, lalu jalankan seluruh skrip{' '}
+                  <code className="font-data px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
+                    supabase/schema.sql
+                  </code>
+                  .
+                </li>
+                <li>
+                  Aktifkan <strong>Authentication → Providers → Google</strong> dan daftarkan URL aplikasi (serta URL GitHub Pages Anda) di <strong>URL Configuration → Redirect URLs</strong>.
+                </li>
+                <li>
+                  Pasang variabel{' '}
+                  <code className="font-data px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
+                    VITE_SUPABASE_URL
+                  </code>{' '}
+                  dan{' '}
+                  <code className="font-data px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
+                    VITE_SUPABASE_ANON_KEY
+                  </code>{' '}
+                  pada file <code className="font-data">.env</code> / Secrets (jangan pernah memasang <code className="font-data">service_role</code> key di frontend).
+                </li>
+              </ol>
+            </div>
+          ) : unregisteredEmail ? (
             <div className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-[#0D1726] p-8 space-y-5">
               <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-600 dark:text-amber-400">
                 <ShieldAlert className="w-5 h-5" />
@@ -142,7 +182,7 @@ export function AuthGate({
               </div>
 
               {errorMsg && (
-                <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-700 dark:text-rose-300">
+                <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                   {errorMsg}
                 </div>
               )}
@@ -153,7 +193,7 @@ export function AuthGate({
                 disabled={signingIn}
                 className="w-full inline-flex items-center justify-center gap-3 px-5 py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
-                <span>{signingIn ? 'Menghubungkan ke Google...' : 'Lanjutkan dengan Google'}</span>
+                <span>{signingIn ? 'Mengalihkan ke Google...' : 'Lanjutkan dengan Google'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
