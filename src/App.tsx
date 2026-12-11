@@ -901,8 +901,8 @@ export default function App() {
         )}
       </main>
 
-      <footer className="w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#0D1826]/70">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+      <footer className="shrink-0 w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#0D1826]/70">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 text-right text-xs text-slate-500 dark:text-slate-400">
           BPS Kabupaten Kapuas Hulu &copy; 2026
         </div>
       </footer>

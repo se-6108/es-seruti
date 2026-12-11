@@ -111,10 +111,12 @@ export function VerityLogo({
           {showTagline && (
             <span
               className={`${taglineSize} leading-snug ${
-                centered ? 'max-w-sm whitespace-normal' : 'whitespace-nowrap'
+                centered ? 'max-w-md whitespace-normal' : 'whitespace-nowrap'
               } ${taglineClassName}`}
             >
-              Data Anomali Bikin Darah Tinggi? Ngadem Dulu di{' '}
+              Data Anomali Bikin Darah Tinggi?
+              {centered ? <br /> : ' '}
+              Ngadem Dulu di{' '}
               <span className="font-semibold text-slate-700 dark:text-slate-200">
                 Es Serut-I
               </span>

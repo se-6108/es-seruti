@@ -76,9 +76,9 @@ export function AuthGate({
   onToggleTheme,
 }: AuthGateProps) {
   return (
-    <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="w-full bg-white dark:bg-[#0D1726] border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+    <div className="min-h-[100dvh] bg-[#F5FAFD] dark:bg-[#08101A] text-slate-900 dark:text-slate-100 flex flex-col">
+      <header className="sticky top-0 z-40 shrink-0 w-full bg-white/95 dark:bg-[#0D1726]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4">
           <VerityLogo size="md" showTagline taglineClassName="hidden md:block" />
           <button
             type="button"
@@ -92,25 +92,25 @@ export function AuthGate({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-6 py-10 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-6 py-4 sm:py-5 lg:py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-center">
         {/* Left Column: Loved Headline + Relaxed, Human, Anti-Slop Copy */}
-        <div className="lg:col-span-7 space-y-8 es-animate-fade-up">
-          <div className="space-y-4">
+        <div className="lg:col-span-7 space-y-4 lg:space-y-5 es-animate-fade-up">
+          <div className="space-y-2.5">
             <p className="text-xs font-medium text-[#0369A1] dark:text-cyan-400">
               Ruang Kerja Pengecekan Anomali SERUTI
             </p>
-            <h1 className="font-editorial text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.14] max-w-xl">
+            <h1 className="font-editorial text-[clamp(1.65rem,3.1vw,2.65rem)] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12] max-w-xl">
               Data Anomali Bikin Darah Tinggi? Ngadem Dulu di{' '}
               <span className="text-[#0284C7] dark:text-cyan-400">Es Serut-I</span>
             </h1>
-            <p className="text-sm sm:text-[15.5px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-lg">
+            <p className="text-[13.5px] sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-lg">
               Bantu bereskan anomali SERUTI lebih santai dan tertata. Tinggal buka ruta yang perlu dicek, pastikan perbaikan atau catatan lapangannya, lalu pantau capaian bersama dalam satu tempat.
             </p>
           </div>
 
           <ol className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200/80 dark:border-slate-800/80 max-w-lg">
             {WORKFLOW_STEPS.map((step) => (
-              <li key={step.num} className="py-3.5 flex items-start gap-4">
+              <li key={step.num} className="py-2.5 flex items-start gap-3.5">
                 <span className="font-data text-xs font-bold text-[#0284C7] dark:text-cyan-400 pt-0.5 shrink-0">
                   {step.num}
                 </span>
@@ -118,7 +118,7 @@ export function AuthGate({
                   <p className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100">
                     {step.title}
                   </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-snug">
                     {step.body}
                   </p>
                 </div>
@@ -130,11 +130,11 @@ export function AuthGate({
         {/* Right Column: Clean Sign-In Card with Animated Google Button */}
         <div className="lg:col-span-5 es-animate-fade-up-delay">
           {supabaseUnconfigured ? (
-            <div className="rounded-2xl border border-sky-300 dark:border-sky-800 bg-white dark:bg-[#0D1726] p-7 space-y-4">
-              <div className="w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-[#0284C7] dark:text-cyan-400">
+            <div className="rounded-2xl border border-sky-300 dark:border-sky-800 bg-white dark:bg-[#0D1726] p-6 space-y-3.5">
+              <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-[#0284C7] dark:text-cyan-400">
                 <Database className="w-5 h-5" />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                   Konfigurasi Database Belum Terpasang
                 </h2>
@@ -142,7 +142,7 @@ export function AuthGate({
                   Lengkapi 3 langkah singkat berikut untuk mengaktifkan login Google dan penyimpanan data:
                 </p>
               </div>
-              <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2.5 list-decimal pl-4 leading-relaxed">
+              <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2 list-decimal pl-4 leading-relaxed">
                 <li>
                   Jalankan skrip{' '}
                   <code className="font-data px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
@@ -167,11 +167,11 @@ export function AuthGate({
               </ol>
             </div>
           ) : unregisteredEmail ? (
-            <div className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-[#0D1726] p-8 space-y-5">
-              <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-600 dark:text-amber-400">
+            <div className="rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-[#0D1726] p-6 sm:p-7 space-y-4">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-600 dark:text-amber-400">
                 <ShieldAlert className="w-5 h-5" />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
                   Email Belum Terdaftar di Es Serut-I
                 </h2>
@@ -188,7 +188,7 @@ export function AuthGate({
                 Silakan hubungi Admin SERUTI agar email Anda didaftarkan beserta peran (<strong>PML</strong>, <strong>Supervisor</strong>, atau <strong>Admin</strong>), lalu coba masuk kembali.
               </p>
 
-              <div className="flex flex-col gap-2 pt-1">
+              <div className="flex flex-col gap-2 pt-0.5">
                 {onSignOut && (
                   <button
                     type="button"
@@ -202,8 +202,8 @@ export function AuthGate({
               </div>
             </div>
           ) : (
-            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-7 sm:p-8 shadow-[0_14px_36px_-24px_rgba(2,132,199,0.28)] space-y-6">
-              <div className="space-y-2">
+            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-6 sm:p-7 shadow-[0_14px_36px_-24px_rgba(2,132,199,0.28)] space-y-5">
+              <div className="space-y-1.5">
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
                   Masuk ke Es Serut-I
                 </h2>
@@ -213,7 +213,7 @@ export function AuthGate({
               </div>
 
               {errorMsg && (
-                <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                   {errorMsg}
                 </div>
               )}
@@ -243,7 +243,7 @@ export function AuthGate({
                 </span>
               </button>
 
-              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 pt-3.5 border-t border-slate-100 dark:border-slate-800 leading-relaxed">
+              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-100 dark:border-slate-800 leading-relaxed">
                 Akun PML otomatis langsung mengarah ke daftar alokasi miliknya, dan tetap bisa melihat progres petugas lain.
               </p>
             </div>
@@ -251,8 +251,8 @@ export function AuthGate({
         </div>
       </main>
 
-      <footer className="w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#0D1826]/70">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 text-center text-xs text-slate-500 dark:text-slate-400">
+      <footer className="shrink-0 w-full border-t border-slate-200/80 dark:border-slate-800/80 bg-white/75 dark:bg-[#0D1826]/75">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 text-right text-xs text-slate-500 dark:text-slate-400">
           BPS Kabupaten Kapuas Hulu &copy; 2026
         </div>
       </footer>
