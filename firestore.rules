@@ -206,7 +206,7 @@ service cloud.firestore {
         && data.desa is string && data.desa.size() <= 100
         && data.anomalyCode is string && data.anomalyCode.size() >= 1 && data.anomalyCode.size() <= 60
         && data.anomalyCategory is string && data.anomalyCategory.size() <= 120
-        && data.anomalyDescription is string && data.anomalyDescription.size() <= 500
+        && data.anomalyDescription is string && data.anomalyDescription.size() <= 1500
         && data.variableName is string && data.variableName.size() <= 100
         && data.initialValue is string && data.initialValue.size() <= 200
         && data.correctedValue is string && data.correctedValue.size() <= 200

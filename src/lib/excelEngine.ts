@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
+  checkWebSerutiNoteMatch,
+  extractPulledWebSerutiNote,
   FIELD_LIMITS,
   getStatusLabel,
   isValidEmailFormat,
@@ -14,6 +16,7 @@ import {
   type GuidePriority,
   type OfficerAllocation,
   type UserRole,
+  type WebSerutiNoteMatchStatus,
 } from '../types/seruti';
 
 export type UploadKind = 'anomalies' | 'allocations' | 'guides' | 'emails';
@@ -61,6 +64,7 @@ export interface ParsedAnomalyRow {
   pplName: string;
   pmlName: string;
   matchedByNks?: boolean;
+  webNoteMatchStatus?: WebSerutiNoteMatchStatus;
   error?: string;
 }
 
@@ -87,6 +91,9 @@ export interface ParseResult<T> {
   matchedNksCount?: number;
   unmatchedNksCount?: number;
   detectedDynamicColumns?: string[];
+  webNoteMatchedCount?: number;
+  webNoteMissingTagCount?: number;
+  webNoteEmptyCount?: number;
 }
 
 function normalizeHeader(h: string): string {
@@ -242,7 +249,7 @@ const KNOWN_HEADER_TOKENS = new Set([
   'desa_kelurahan',
   'desa',
   'nama_sls',
-  'nbs',
+  'nama_krt',
   'nurt',
   'no_ruta',
   'pml',
@@ -769,6 +776,10 @@ const STANDARD_ANOMALY_COLUMNS = new Set([
   'record_key',
   'id_unik',
   'catatan',
+  'blok_catatan',
+  'catatan_web',
+  'catatan_seruti',
+  'catatan_web_seruti',
 ]);
 
 function inferAnomalyCodeFromFilename(fileName: string): string {
@@ -809,6 +820,9 @@ export async function parseAnomalyFiles(
   let duplicateKeys = 0;
   let matchedNksCount = 0;
   let unmatchedNksCount = 0;
+  let webNoteMatchedCount = 0;
+  let webNoteMissingTagCount = 0;
+  let webNoteEmptyCount = 0;
   let maxHeaderRow = 1;
   let anyCsv = false;
   let lastDelimiter: CsvDelimiter | undefined;
@@ -826,10 +840,6 @@ export async function parseAnomalyFiles(
     const inferredCode = inferAnomalyCodeFromFilename(file.name);
 
     for (const { rowNumber, data: raw } of rawRows) {
-      const nbs = sanitizeStr(
-        padLeadingZeroCode(pickField(raw, ['nbs', 'bs']), 6),
-        FIELD_LIMITS.KODE_WILAYAH_MAX
-      );
       const explicitKodeWil = sanitizeStr(
         pickField(raw, ['kode_wilayah', 'kode_wil', 'id_wilayah', 'kd_wil', 'kode_kab']),
         FIELD_LIMITS.KODE_WILAYAH_MAX
@@ -852,11 +862,11 @@ export async function parseAnomalyFiles(
         pickField(raw, ['nama_sls', 'sls']),
         FIELD_LIMITS.NAME_MAX
       );
-      const namaKrt = sanitizeStr(
-        pickField(raw, ['nama_krt', 'krt', 'kepala_ruta', 'nama_kepala_ruta', 'nama_responden', 'nama']) ||
-          namaSls,
+      const explicitKrt = sanitizeStr(
+        pickField(raw, ['nama_krt', 'krt', 'kepala_ruta', 'nama_kepala_ruta', 'nama_responden', 'nama']),
         FIELD_LIMITS.NAME_MAX
       );
+      const namaKrt = explicitKrt || namaSls;
       const anomalyCode = sanitizeStr(
         pickField(raw, ['anomali', 'kode_anomali', 'anomaly_code', 'kode', 'rule_code', 'id_anomali', 'rule']) ||
           inferredCode,
@@ -882,7 +892,7 @@ export async function parseAnomalyFiles(
         FIELD_LIMITS.AREA_MAX
       );
 
-      // Schema-agnostic dynamic column capture (r301, r306, r307, r456k3, or ANY future custom BPS columns!)
+      // Schema-agnostic dynamic column capture (no_urut_art, hub_krt, umur_art, r301, r306, r307, r456k3, or future columns; NBS strictly ignored!)
       const dynamicPairs: { col: string; val: string }[] = [];
       for (const [k, v] of Object.entries(raw)) {
         const norm = normalizeHeader(k);
@@ -894,7 +904,11 @@ export async function parseAnomalyFiles(
         }
       }
 
-      const existingWebCatatan = sanitizeStr(pickField(raw, ['catatan']), FIELD_LIMITS.ANOMALY_DESC_MAX);
+      // Store ONLY the genuine pulled Web SERUTI blok catatan (NEVER inject official guide rule text!)
+      const existingWebCatatan = sanitizeMultiline(
+        pickField(raw, ['catatan', 'blok_catatan', 'catatan_web', 'catatan_seruti', 'catatan_web_seruti']),
+        FIELD_LIMITS.ANOMALY_DESC_MAX
+      );
       const idInti = sanitizeStr(pickField(raw, ['id_inti']), 60);
 
       const explicitVar = pickField(raw, ['variabel', 'nama_variabel', 'rincian', 'kode_rincian', 'variable_name']);
@@ -902,8 +916,6 @@ export async function parseAnomalyFiles(
         explicitVar ||
           (dynamicPairs.length > 0
             ? dynamicPairs.map((p) => p.col).join(', ')
-            : nbs
-            ? `NBS ${nbs}`
             : 'Anomali SERUTI'),
         FIELD_LIMITS.VARIABLE_NAME_MAX
       );
@@ -913,8 +925,6 @@ export async function parseAnomalyFiles(
         explicitInitialVal ||
           (dynamicPairs.length > 0
             ? dynamicPairs.map((p) => `${p.col}: ${p.val}`).join(' · ')
-            : existingWebCatatan
-            ? 'Ada Catatan Web'
             : '-'),
         FIELD_LIMITS.VALUE_MAX
       );
@@ -926,21 +936,8 @@ export async function parseAnomalyFiles(
         FIELD_LIMITS.ANOMALY_CATEGORY_MAX
       );
 
-      const explicitDesc = pickField(raw, [
-        'deskripsi_anomali',
-        'keterangan_anomali',
-        'pesan_anomali',
-        'deskripsi',
-        'uraian',
-        'pesan',
-      ]);
-      const anomalyDescription = sanitizeStr(
-        explicitDesc ||
-          (existingWebCatatan ? `Catatan Web SERUTI: ${existingWebCatatan}` : '') ||
-          matchedGuide?.anomalyExplanation ||
-          (namaSls ? `Anomali ${anomalyCode} · ${namaSls}${nbs ? ` (NBS ${nbs})` : ''}` : `Anomali kode ${anomalyCode}`),
-        FIELD_LIMITS.ANOMALY_DESC_MAX
-      );
+      // Strictly preserve pulled Web SERUTI blok catatan; empty string means no note in Web SERUTI
+      const anomalyDescription = existingWebCatatan;
 
       const csvPcl = pickField(raw, ['pcl', 'nama_pcl', 'nama_ppl', 'ppl', 'pencacah', 'petugas_ppl']);
       const csvPml = pickField(raw, ['pml', 'nama_pml', 'pengawas', 'petugas_pml', 'pemeriksa']);
@@ -970,6 +967,13 @@ export async function parseAnomalyFiles(
       if (!nks) errors.push('Kolom nks wajib diisi');
       if (!anomalyCode) errors.push('Kolom anomali / kode_anomali wajib diisi');
 
+      const noteMatch = checkWebSerutiNoteMatch(anomalyCode, anomalyDescription);
+      if (errors.length === 0) {
+        if (noteMatch.status === 'matched') webNoteMatchedCount += 1;
+        else if (noteMatch.status === 'missing_tag') webNoteMissingTagCount += 1;
+        else webNoteEmptyCount += 1;
+      }
+
       const dedupKey = recordKey.toLowerCase();
       if (recordKey && errors.length === 0) {
         if (seen.has(dedupKey)) {
@@ -983,7 +987,7 @@ export async function parseAnomalyFiles(
         rowIndex: rowNumber,
         sourceFile: file.name,
         recordKey,
-        kodeWilayah: explicitKodeWil || nbs || matchedAlloc?.kodeWilayah || '',
+        kodeWilayah: explicitKodeWil || matchedAlloc?.kodeWilayah || '',
         nks,
         noRuta: noRuta || '-',
         namaKrt: namaKrt || '-',
@@ -997,6 +1001,7 @@ export async function parseAnomalyFiles(
         pplName,
         pmlName,
         matchedByNks: Boolean(matchedAlloc),
+        webNoteMatchStatus: noteMatch.status,
         error: errors.length > 0 ? errors.join('; ') : undefined,
       });
     }
@@ -1023,6 +1028,9 @@ export async function parseAnomalyFiles(
     matchedNksCount,
     unmatchedNksCount,
     detectedDynamicColumns: Array.from(dynamicColumnsSet),
+    webNoteMatchedCount,
+    webNoteMissingTagCount,
+    webNoteEmptyCount,
   };
 }
 
@@ -1116,9 +1124,9 @@ export function downloadUploadTemplate(
         kecamatan: 'SILAT HULU',
         desa_kelurahan: 'DANGKAN KOTA',
         nama_sls: 'RT 01 RW 01 DUSUN PELENTAR JAYA',
-        nbs: '000100',
         nks: '00153',
         nurt: '2',
+        nama_krt: 'DAYANG NURHAYATI',
         pml: 'JULKIPLI',
         pcl: 'ANTONIUS HENDY SUSANTO',
         catatan: '',
@@ -1128,21 +1136,22 @@ export function downloadUploadTemplate(
         kecamatan: 'BUNUT HILIR',
         desa_kelurahan: 'BUNUT HULU',
         nama_sls: 'RT 004 DUSUN PEREDAH',
-        nbs: '000400',
         nks: '50156',
-        nurt: '7',
+        nurt: '1',
+        nama_krt: 'HAMDI',
         pml: 'PRADONO GIRSANG',
         pcl: 'DIAH TRI MUHARINI',
-        catatan: 'RUMAH BEBAS SEWA',
+        catatan: '#Q8 : RUMAH BEBAS SEWA MILIK KELUARGA',
         anomali: 'Q8',
       },
     ];
     guideRows = [
-      { kolom: 'FORMAT SEL', status: 'Format TEXT (@)', keterangan: 'Seluruh kolom pada Sheet Data telah diformat sebagai TEXT (@) hingga baris 500 agar angka 0 di awal (00153, 000100) tidak hilang.' },
+      { kolom: 'FORMAT SEL', status: 'Format TEXT (@)', keterangan: 'Seluruh kolom pada Sheet Data telah diformat sebagai TEXT (@) hingga baris 300 agar angka 0 di awal (00153, 020) tidak hilang.' },
       { kolom: 'nks', status: 'Wajib (Primary Key)', keterangan: 'Nomor Kode Sampel — dipakai otomatis untuk auto-join ke Alokasi Petugas (PML/PCL & wilayah).' },
       { kolom: 'anomali', status: 'Wajib', keterangan: 'Kode anomali SERUTI (mis. Q5, Q8, Q16, Q19). Sistem otomatis mengubah ke huruf besar.' },
-      { kolom: 'nurt', status: 'Disarankan', keterangan: 'Nomor urut rumah tangga sampel (1–10) untuk pengelompokan pengerjaan per 1 ruta.' },
-      { kolom: 'KOLOM DINAMIS', status: 'Fleksibel (Q16 / Lainnya)', keterangan: 'Anda boleh langsung mengunggah file Query Result asli (termasuk Q16 dengan r301, r306, r307, r456k3 atau anomali baru di masa depan) — semua kolom tambahan otomatis terbaca!' },
+      { kolom: 'nurt & nama_krt', status: 'Disarankan', keterangan: 'Nomor urut rumah tangga sampel (NURT 1–10) dan Nama Kepala Rumah Tangga (nama_krt).' },
+      { kolom: 'catatan', status: 'Verifikasi Web SERUTI', keterangan: 'Isi blok catatan dari tarikan Web SERUTI. Sistem mengecek otomatis tag #KODE (mis. #Q12, #Q16) untuk mencocokkan Es Serut-I dan Web SERUTI.' },
+      { kolom: 'KOLOM DINAMIS', status: 'Fleksibel (Q16 / Lainnya)', keterangan: 'Anda boleh langsung mengunggah file Query Result asli (termasuk no_urut_art, hub_krt, umur_art, r307, r456k3 atau anomali baru) — semua kolom tambahan otomatis terbaca!' },
     ];
   } else if (kind === 'allocations') {
     fileBase = 'Template_Alokasi_Petugas_EsSerutI';
@@ -1268,24 +1277,33 @@ export function exportAnomaliesFile(
   const guideMap = new Map(guides.map((g) => [g.anomalyCode.toLowerCase(), g]));
   const exportRows: Record<string, string>[] = records.map((r, idx) => {
     const guide = guideMap.get(r.anomalyCode.toLowerCase());
+    const pulledNote = extractPulledWebSerutiNote(r.anomalyDescription);
+    const matchInfo = checkWebSerutiNoteMatch(r.anomalyCode, r.anomalyDescription);
+    const verifLabel =
+      matchInfo.status === 'matched'
+        ? `Sesuai (${matchInfo.expectedTag} ada di Web SERUTI)`
+        : matchInfo.status === 'missing_tag'
+        ? `Belum ada tag ${matchInfo.expectedTag} di Web SERUTI`
+        : 'Tidak ada isi di blok catatan';
+
     return {
       No: String(idx + 1),
       NKS: String(r.nks || ''),
-      NBS_Wilayah: String(r.kodeWilayah || ''),
-      NuRT: String(r.noRuta || ''),
-      SLS_KRT: String(r.namaKrt || ''),
+      NURT: String(r.noRuta || ''),
+      Nama_KRT: String(r.namaKrt || ''),
       Kecamatan: String(r.kecamatan || ''),
       Desa_Kelurahan: String(r.desa || ''),
       Anomali: String(r.anomalyCode || ''),
       Kategori: String(r.anomalyCategory || ''),
       Rincian_Variabel: String(r.variableName || ''),
       Nilai_Tercatat: String(r.initialValue || ''),
-      Keterangan_Kasus: String(r.anomalyDescription || ''),
+      Blok_Catatan_Web_SERUTI: pulledNote,
+      Verifikasi_Web_SERUTI: verifLabel,
       Instruksi_Resmi: String(guide?.repairInstruction || ''),
       PML: String(r.pmlName || ''),
       PCL: String(r.pplName || ''),
       Status_Konfirmasi: getStatusLabel(r.status),
-      Catatan_Web_SERUTI: String(r.confirmationNote || ''),
+      Catatan_Konfirmasi_EsSerutI: String(r.confirmationNote || ''),
       Dikonfirmasi_Oleh: String(r.confirmedBy || ''),
       Waktu_Konfirmasi: r.confirmedAt ? r.confirmedAt.toDate().toISOString() : '',
     };
@@ -1300,12 +1318,11 @@ export function exportAnomaliesFile(
     return;
   }
 
-  // Strictly TEXT-formatted ('@') Excel export so NKS (00153), NBS (000400), Kode Kec (020) never lose leading zeros!
+  // Strictly TEXT-formatted ('@') Excel export so NKS (00153) & Kode Kec (020) never lose leading zeros!
   const dataSheet = buildTextOnlyWorksheet(exportRows);
   dataSheet['!cols'] = [
     { wch: 6 },
     { wch: 12 },
-    { wch: 14 },
     { wch: 8 },
     { wch: 28 },
     { wch: 20 },
@@ -1314,7 +1331,8 @@ export function exportAnomaliesFile(
     { wch: 20 },
     { wch: 22 },
     { wch: 28 },
-    { wch: 36 },
+    { wch: 40 },
+    { wch: 30 },
     { wch: 36 },
     { wch: 24 },
     { wch: 24 },

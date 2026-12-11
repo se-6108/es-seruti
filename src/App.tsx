@@ -326,12 +326,102 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
+      <div className="min-h-screen bg-[#F5FAFD] dark:bg-[#08101A] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-5 max-w-md text-center">
+          {/* Animated Shaved-Ice Emblem Stage */}
+          <div className="relative w-24 h-24 flex items-center justify-center" aria-hidden="true">
+            {/* Rotating dashed frost ring */}
+            <svg
+              viewBox="0 0 96 96"
+              className="absolute inset-0 w-24 h-24 text-[#0284C7]/35 dark:text-cyan-400/35 es-animate-ring"
+              fill="none"
+            >
+              <circle
+                cx="48"
+                cy="48"
+                r="43"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeDasharray="10 8 4 8"
+                strokeLinecap="round"
+              />
+            </svg>
+
+            {/* Drifting ice crystal flakes */}
+            <svg
+              viewBox="0 0 16 16"
+              className="w-3.5 h-3.5 text-sky-400 dark:text-cyan-300 absolute top-2 left-3 es-animate-flake-a"
+              fill="currentColor"
+            >
+              <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" />
+            </svg>
+            <svg
+              viewBox="0 0 16 16"
+              className="w-3 h-3 text-[#0284C7] dark:text-sky-300 absolute top-3 right-2.5 es-animate-flake-b"
+              fill="currentColor"
+            >
+              <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" />
+            </svg>
+            <svg
+              viewBox="0 0 16 16"
+              className="w-2.5 h-2.5 text-cyan-500 dark:text-cyan-200 absolute bottom-4 right-3 es-animate-flake-c"
+              fill="currentColor"
+            >
+              <rect x="4" y="4" width="8" height="8" rx="2" transform="rotate(45 8 8)" />
+            </svg>
+
+            {/* Gently bobbing Es Serut-I bowl icon */}
+            <div className="es-animate-bowl">
+              <svg
+                width="54"
+                height="54"
+                viewBox="0 0 40 40"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                className="drop-shadow-sm"
+              >
+                <rect width="40" height="40" rx="12" fill="#0284C7" />
+                <path
+                  d="M27.2 14.8L31.4 9.2"
+                  stroke="#BAE6FD"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M11 22C11 16.477 15.029 12 20 12C24.971 12 29 16.477 29 22H11Z"
+                  fill="#E0F2FE"
+                />
+                <path
+                  d="M12.6 18.6C14.1 14.7 16.8 12.4 20 12.4C23.2 12.4 25.9 14.7 27.4 18.6C25.9 17.5 24.4 19.2 22.8 18.1C21.2 17 19.7 19.3 18 18.2C16.3 17.1 14.4 19.2 12.6 18.6Z"
+                  fill="#38BDF8"
+                />
+                <circle cx="17.3" cy="20" r="1.15" fill="#0284C7" />
+                <circle cx="22.8" cy="19.8" r="1.15" fill="#0284C7" />
+                <path
+                  d="M10.2 22.2H29.8L27.5 27.6C27.1 28.5 26.2 29.1 25.2 29.1H14.8C13.8 29.1 12.9 28.5 12.5 27.6L10.2 22.2Z"
+                  fill="#FFFFFF"
+                />
+                <path
+                  d="M15.8 31.2H24.2"
+                  stroke="#BAE6FD"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+          </div>
+
           <VerityLogo size="md" showTagline />
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Menyiapkan sesi ruang kerja...
-          </p>
+
+          {/* Smooth sliding ice-blue loading track */}
+          <div className="w-56 space-y-2">
+            <div className="h-1.5 w-full rounded-full bg-sky-100 dark:bg-slate-800 overflow-hidden">
+              <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-sky-400 via-[#0284C7] to-cyan-400 es-animate-progress" />
+            </div>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              Menyiapkan sesi ruang kerja Es Serut-I...
+            </p>
+          </div>
         </div>
       </div>
     );

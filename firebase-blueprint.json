@@ -322,7 +322,7 @@
         },
         "anomalyDescription": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 1500
         },
         "variableName": {
           "type": "string",

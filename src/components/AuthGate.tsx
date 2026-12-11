@@ -59,7 +59,7 @@ export function AuthGate({
               <span className="text-[#0284C7] dark:text-cyan-400">Es Serut-I</span>
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-lg">
-              Periksa anomali per rumah tangga (NKS → NuRT 1–10), konfirmasi perbaikan Web SERUTI, dan hasilkan format catatan standar siap tempel dalam satu tempat yang tenang dan terstruktur.
+              Periksa anomali per rumah tangga (NKS → NURT 1–10), konfirmasi perbaikan Web SERUTI, dan hasilkan format catatan standar siap tempel dalam satu tempat yang tenang dan terstruktur.
             </p>
           </div>
 

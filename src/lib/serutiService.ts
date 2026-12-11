@@ -768,6 +768,172 @@ export async function uploadAllocationsBatch(params: {
   return { savedCount: dedupedRows.size, syncedAnomaliesCount };
 }
 
+/**
+ * Create or update a single Officer Allocation directly from the Admin UI (without file upload),
+ * optionally syncing updated PML/PCL/Wilayah fields to all matching anomalies sharing the same NKS.
+ */
+export async function upsertSingleAllocation(params: {
+  quarter: QuarterPeriod;
+  existingAllocationId?: string | null;
+  nks: string;
+  kodeWilayah: string;
+  kecamatan: string;
+  desa: string;
+  pplName: string;
+  pmlName: string;
+  pplCode?: string;
+  pmlCode?: string;
+  syncAnomalies: boolean;
+  existingAllocations: OfficerAllocation[];
+  existingAnomalies: AnomalyRecord[];
+  actorName: string;
+}): Promise<{ syncedAnomaliesCount: number }> {
+  const cleanNks = sanitizeStr(params.nks, FIELD_LIMITS.NKS_MAX);
+  const cleanPml = sanitizeStr(params.pmlName, FIELD_LIMITS.NAME_MAX);
+  const cleanPpl = sanitizeStr(params.pplName, FIELD_LIMITS.NAME_MAX);
+  const cleanKec = sanitizeStr(params.kecamatan, FIELD_LIMITS.AREA_MAX);
+  const cleanDesa = sanitizeStr(params.desa, FIELD_LIMITS.AREA_MAX);
+  const cleanKodeWil = sanitizeStr(params.kodeWilayah, FIELD_LIMITS.KODE_WILAYAH_MAX);
+  const cleanPplCode = sanitizeStr(params.pplCode || '', FIELD_LIMITS.CODE_MAX);
+  const cleanPmlCode = sanitizeStr(params.pmlCode || '', FIELD_LIMITS.CODE_MAX);
+
+  if (!cleanNks) {
+    throw new Error('Nomor Kode Sampel (NKS) wajib diisi.');
+  }
+  if (!cleanPml && !cleanPpl) {
+    throw new Error('Minimal Nama PML atau Nama PCL wajib diisi.');
+  }
+
+  const exactKey = normalizeNks(cleanNks);
+  const looseKey = normalizeNksLoose(cleanNks);
+  const computedId = toSafeDocId(`alloc_${params.quarter.id}_${exactKey || cleanNks}`, 'alloc');
+  const targetId = params.existingAllocationId || computedId;
+  const ref = doc(db, 'allocations', targetId);
+
+  const ops: BatchOp[] = [];
+  const existsInList = params.existingAllocations.some((a) => a.id === targetId);
+  let docExists = existsInList;
+  if (!docExists) {
+    const snap = await getDoc(ref);
+    docExists = snap.exists();
+  }
+
+  if (docExists) {
+    ops.push({
+      type: 'update',
+      ref,
+      data: {
+        kodeWilayah: cleanKodeWil,
+        nks: cleanNks,
+        kecamatan: cleanKec,
+        desa: cleanDesa,
+        pplName: cleanPpl,
+        pmlName: cleanPml,
+        pplCode: cleanPplCode,
+        pmlCode: cleanPmlCode,
+        updatedAt: serverTimestamp(),
+      },
+    });
+  } else {
+    ops.push({
+      type: 'set',
+      ref,
+      data: {
+        quarterId: params.quarter.id,
+        kodeWilayah: cleanKodeWil,
+        nks: cleanNks,
+        kecamatan: cleanKec,
+        desa: cleanDesa,
+        pplName: cleanPpl,
+        pmlName: cleanPml,
+        pplCode: cleanPplCode,
+        pmlCode: cleanPmlCode,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  let syncedAnomaliesCount = 0;
+  if (params.syncAnomalies && params.existingAnomalies.length > 0) {
+    for (const anomaly of params.existingAnomalies) {
+      const matchExact = exactKey && normalizeNks(anomaly.nks) === exactKey;
+      const matchLoose = looseKey && normalizeNksLoose(anomaly.nks) === looseKey;
+      if (matchExact || matchLoose) {
+        ops.push({
+          type: 'update',
+          ref: doc(db, 'anomalies', anomaly.id),
+          data: {
+            pplName: sanitizeStr(cleanPpl || anomaly.pplName, FIELD_LIMITS.NAME_MAX),
+            pmlName: sanitizeStr(cleanPml || anomaly.pmlName, FIELD_LIMITS.NAME_MAX),
+            kecamatan: sanitizeStr(cleanKec || anomaly.kecamatan, FIELD_LIMITS.AREA_MAX),
+            desa: sanitizeStr(cleanDesa || anomaly.desa, FIELD_LIMITS.AREA_MAX),
+            kodeWilayah: sanitizeStr(cleanKodeWil || anomaly.kodeWilayah, FIELD_LIMITS.KODE_WILAYAH_MAX),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        syncedAnomaliesCount += 1;
+      }
+    }
+  }
+
+  await commitBatchedOps(ops, `allocations/${targetId}`);
+
+  const nextIds = new Set(params.existingAllocations.map((a) => a.id));
+  nextIds.add(targetId);
+
+  try {
+    await updateDoc(doc(db, 'quarters', params.quarter.id), {
+      allocationCount: nextIds.size,
+      dataVersion: params.quarter.dataVersion + 1,
+      lastAdminAction: sanitizeStr(
+        `${docExists ? 'Mengubah' : 'Menambah'} Alokasi NKS ${cleanNks}`,
+        FIELD_LIMITS.ADMIN_ACTION_MAX
+      ),
+      lastAdminUpdateBy: sanitizeStr(params.actorName, FIELD_LIMITS.NAME_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `quarters/${params.quarter.id}`);
+  }
+
+  return { syncedAnomaliesCount };
+}
+
+export async function deleteSingleAllocation(params: {
+  quarter: QuarterPeriod;
+  allocation: OfficerAllocation;
+  existingAllocations: OfficerAllocation[];
+  actorName: string;
+}): Promise<void> {
+  const path = `allocations/${params.allocation.id}`;
+  try {
+    await deleteDoc(doc(db, 'allocations', params.allocation.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  const nextCount = Math.max(
+    0,
+    params.existingAllocations.filter((a) => a.id !== params.allocation.id).length
+  );
+
+  try {
+    await updateDoc(doc(db, 'quarters', params.quarter.id), {
+      allocationCount: nextCount,
+      dataVersion: params.quarter.dataVersion + 1,
+      lastAdminAction: sanitizeStr(
+        `Menghapus Alokasi NKS ${params.allocation.nks}`,
+        FIELD_LIMITS.ADMIN_ACTION_MAX
+      ),
+      lastAdminUpdateBy: sanitizeStr(params.actorName, FIELD_LIMITS.NAME_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `quarters/${params.quarter.id}`);
+  }
+}
+
 export async function uploadGuidesBatch(params: {
   quarter: QuarterPeriod;
   rows: ParsedGuideRow[];
@@ -1053,7 +1219,7 @@ export async function uploadAnomaliesBatch(params: {
           desa: sanitizeStr(row.desa, FIELD_LIMITS.AREA_MAX),
           anomalyCode: sanitizeStr(row.anomalyCode, FIELD_LIMITS.ANOMALY_CODE_MAX),
           anomalyCategory: sanitizeStr(row.anomalyCategory, FIELD_LIMITS.ANOMALY_CATEGORY_MAX),
-          anomalyDescription: sanitizeStr(row.anomalyDescription, FIELD_LIMITS.ANOMALY_DESC_MAX),
+          anomalyDescription: sanitizeMultiline(row.anomalyDescription, FIELD_LIMITS.ANOMALY_DESC_MAX),
           variableName: sanitizeStr(row.variableName, FIELD_LIMITS.VARIABLE_NAME_MAX),
           initialValue: sanitizeStr(row.initialValue, FIELD_LIMITS.VALUE_MAX),
           pplName: sanitizeStr(row.pplName, FIELD_LIMITS.NAME_MAX),
@@ -1078,7 +1244,7 @@ export async function uploadAnomaliesBatch(params: {
           desa: sanitizeStr(row.desa, FIELD_LIMITS.AREA_MAX),
           anomalyCode: sanitizeStr(row.anomalyCode, FIELD_LIMITS.ANOMALY_CODE_MAX),
           anomalyCategory: sanitizeStr(row.anomalyCategory, FIELD_LIMITS.ANOMALY_CATEGORY_MAX),
-          anomalyDescription: sanitizeStr(row.anomalyDescription, FIELD_LIMITS.ANOMALY_DESC_MAX),
+          anomalyDescription: sanitizeMultiline(row.anomalyDescription, FIELD_LIMITS.ANOMALY_DESC_MAX),
           variableName: sanitizeStr(row.variableName, FIELD_LIMITS.VARIABLE_NAME_MAX),
           initialValue: sanitizeStr(row.initialValue, FIELD_LIMITS.VALUE_MAX),
           correctedValue: '',

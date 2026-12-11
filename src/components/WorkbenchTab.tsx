@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BadgeCheck,
   BookOpen,
   Check,
   CheckCircle2,
@@ -12,10 +13,13 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   Hash,
   Home,
   Lock,
   MapPin,
+  MousePointerClick,
+  Pencil,
   Search,
   Tag,
   User,
@@ -27,6 +31,7 @@ import { submitAnomalyDecision } from '../lib/serutiService';
 import { promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
   canEditAnomaly,
+  checkWebSerutiNoteMatch,
   compareAnomaliesByRuta,
   FIELD_LIMITS,
   formatWebSerutiNote,
@@ -146,6 +151,7 @@ export function WorkbenchTab({
 
   const [decision, setDecision] = useState<'diperbaiki' | 'dibiarkan' | null>(null);
   const [rawNote, setRawNote] = useState('');
+  const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -322,6 +328,18 @@ export function WorkbenchTab({
     return canEditAnomaly(userProfile, activeRecord, Boolean(quarter?.isLocked));
   }, [userProfile, activeRecord, quarter?.isLocked]);
 
+  const activeWebNoteCheck = useMemo(
+    () =>
+      activeRecord
+        ? checkWebSerutiNoteMatch(activeRecord.anomalyCode, activeRecord.anomalyDescription)
+        : null,
+    [activeRecord]
+  );
+
+  const isAlreadyFilled = Boolean(
+    activeRecord && activeRecord.status !== 'belum_diperiksa'
+  );
+
   const formattedStandardNote = activeRecord
     ? formatWebSerutiNote(activeRecord.anomalyCode, rawNote)
     : '';
@@ -334,12 +352,17 @@ export function WorkbenchTab({
   }, [activeRuta]);
 
   const syncFormToRecord = (row: AnomalyRecord) => {
-    setDecision(
-      row.status === 'diperbaiki' || row.status === 'dibiarkan'
-        ? row.status
-        : null
-    );
+    const resolvedDecision =
+      row.status === 'diperbaiki' || row.status === 'dibiarkan' ? row.status : null;
+    setDecision(resolvedDecision);
     setRawNote(stripWebSerutiPrefix(row.anomalyCode, row.confirmationNote || ''));
+    setIsEditing(resolvedDecision === null);
+  };
+
+  const closePopup = () => {
+    setActiveRutaKey(null);
+    setActiveAnomalyId(null);
+    setIsEditing(false);
   };
 
   const openRuta = (group: RutaGroup, specificAnomaly?: AnomalyRecord) => {
@@ -373,8 +396,7 @@ export function WorkbenchTab({
     if (!activeRutaKey) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setActiveRutaKey(null);
-        setActiveAnomalyId(null);
+        closePopup();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -382,7 +404,7 @@ export function WorkbenchTab({
   }, [activeRutaKey]);
 
   const handleChooseDecision = (next: 'diperbaiki' | 'dibiarkan') => {
-    if (!editPerm.allowed) return;
+    if (!editPerm.allowed || !isEditing) return;
     setDecision(next);
     if (next === 'dibiarkan') {
       setTimeout(() => noteInputRef.current?.focus(), 40);
@@ -434,7 +456,7 @@ export function WorkbenchTab({
         icon: 'question',
         title: 'Pastikan Sudah Diubah di Web SERUTI',
         html: `<div class="text-left text-xs leading-relaxed space-y-2">
-          <p>Konfirmasi untuk <strong>NKS ${escapeHtml(activeRecord.nks)} · NuRT ${escapeHtml(activeRecord.noRuta)} · ${escapeHtml(activeRecord.anomalyCode.toUpperCase())}</strong>:</p>
+          <p>Konfirmasi untuk <strong>NKS ${escapeHtml(activeRecord.nks)} · NURT ${escapeHtml(activeRecord.noRuta)} · ${escapeHtml(activeRecord.anomalyCode.toUpperCase())}</strong>:</p>
           <p class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 font-medium">Apakah Anda memastikan nilai anomali ini sudah benar-benar diubah dan diperbaiki langsung pada platform <strong>Web SERUTI</strong>?</p>
         </div>`,
         showCancelButton: true,
@@ -461,7 +483,7 @@ export function WorkbenchTab({
         icon: 'info',
         title: 'Konfirmasi & Salin Format Blok Catatan',
         html: `<div class="text-left text-xs leading-relaxed space-y-2.5">
-          <p>Catatan Anda telah dikonversi ke format standar blok catatan <strong>Web SERUTI</strong>:</p>
+          <p>Catatan Anda telah dikonversi ke format standar blok catatan <strong>Web SERUTI</strong> (HURUF BESAR):</p>
           <div class="p-3 rounded-xl bg-slate-500/10 border border-slate-400/30 font-data text-xs font-semibold break-words select-all">${escapeHtml(finalNoteToStore)}</div>
           <p class="opacity-80">Klik tombol di bawah untuk menyimpan status <strong>Dibiarkan</strong> sekaligus menyalin teks di atas ke clipboard Anda.</p>
         </div>`,
@@ -472,6 +494,7 @@ export function WorkbenchTab({
       if (!confirmKeep.isConfirmed) return;
     }
 
+    const wasAlreadyFilled = activeRecord.status !== 'belum_diperiksa';
     setSaving(true);
     try {
       const actorLabel =
@@ -498,10 +521,12 @@ export function WorkbenchTab({
       };
       onRecordUpdated(patched);
 
-      // Look for the next pending anomaly inside the SAME Ruta so PML never has to close & reopen!
-      const nextPendingInSameRuta = activeRuta.items.find(
-        (item) => item.id !== activeRecord.id && item.status === 'belum_diperiksa'
-      );
+      // Look for the next pending anomaly inside the SAME Ruta when processing fresh items
+      const nextPendingInSameRuta = !wasAlreadyFilled
+        ? activeRuta.items.find(
+            (item) => item.id !== activeRecord.id && item.status === 'belum_diperiksa'
+          )
+        : undefined;
 
       if (decision === 'dibiarkan') {
         const copied = await copyTextToClipboard(finalNoteToStore);
@@ -523,16 +548,15 @@ export function WorkbenchTab({
       } else {
         void showToast(
           'success',
-          `NKS ${activeRecord.nks} · NuRT ${activeRecord.noRuta} (${activeRecord.anomalyCode.toUpperCase()}) terkonfirmasi Diperbaiki.`
+          `NKS ${activeRecord.nks} · NURT ${activeRecord.noRuta} (${activeRecord.anomalyCode.toUpperCase()}) terkonfirmasi Diperbaiki.`
         );
       }
 
       if (nextPendingInSameRuta) {
         selectAnomalyInRuta(nextPendingInSameRuta);
-      } else if (filters.status === 'belum_diperiksa') {
-        // Active Ruta is now completely done under the 'Belum Dikerjakan' filter
-        setActiveRutaKey(null);
-        setActiveAnomalyId(null);
+      } else {
+        // Close all popups cleanly once "Siap, Selesai" or final confirmation is completed
+        closePopup();
       }
     } catch (err) {
       await veritySwal({
@@ -603,7 +627,7 @@ export function WorkbenchTab({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 font-data font-semibold text-indigo-700 dark:text-indigo-300">
               <Home className="w-3 h-3" />
-              {filteredSummary.rutaCount} Ruta (Urut NKS → NuRT 1–10)
+              {filteredSummary.rutaCount} Ruta (Urut NKS → NURT 1–10)
             </span>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 font-data font-semibold text-[#0369A1] dark:text-sky-300">
               Sudah Dikerjakan: {filteredSummary.selesai}/{filteredSummary.total}
@@ -640,7 +664,7 @@ export function WorkbenchTab({
         </div>
       </div>
 
-      {/* Multi-Dimensional Filter Panel with PML, PCL, Kode Anomali, Wilayah, NKS & Nama KRT */}
+      {/* Multi-Dimensional Filter Panel (All Dropdowns including Status!) */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2.5">
           <div className="xl:col-span-4 relative">
@@ -649,7 +673,7 @@ export function WorkbenchTab({
               type="text"
               value={filters.search}
               onChange={(e) => onChangeFilters({ ...filters, search: e.target.value })}
-              placeholder="Cari NKS, NuRT, Nama KRT, kode..."
+              placeholder="Cari NKS, NURT, Nama KRT, kode..."
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/20 focus:border-[#0284C7]"
             />
           </div>
@@ -701,7 +725,7 @@ export function WorkbenchTab({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <RoundedSelect
             value={filters.kecamatan}
             onChange={(val) => onChangeFilters({ ...filters, kecamatan: val })}
@@ -734,34 +758,35 @@ export function WorkbenchTab({
               ...filterOptions.namaKrtList.map((krt) => ({ value: krt, label: krt })),
             ]}
           />
+
+          <RoundedSelect
+            value={filters.status}
+            onChange={(val) =>
+              onChangeFilters({
+                ...filters,
+                status: val as WorkbenchFilterState['status'],
+              })
+            }
+            ariaLabel="Filter Status Anomali"
+            options={[
+              { value: 'all', label: 'Semua Status' },
+              { value: 'belum_diperiksa', label: 'Belum Dikerjakan' },
+              { value: 'diperbaiki', label: 'Diperbaiki' },
+              { value: 'dibiarkan', label: 'Dibiarkan' },
+            ]}
+          />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
-            {(
-              [
-                ['all', 'Semua'],
-                ['belum_diperiksa', 'Belum Dikerjakan'],
-                ['diperbaiki', 'Diperbaiki'],
-                ['dibiarkan', 'Dibiarkan'],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => onChangeFilters({ ...filters, status: val })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  filters.status === val
-                    ? 'bg-[#0284C7] text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+        {(isPmlUser && userProfile.officerName) ||
+        filters.search ||
+        filters.pml ||
+        filters.pcl ||
+        filters.anomalyCode ||
+        filters.kecamatan ||
+        filters.nks ||
+        filters.namaKrt ||
+        filters.status !== 'all' ? (
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
             {isPmlUser && userProfile.officerName && (
               <button
                 type="button"
@@ -812,11 +837,11 @@ export function WorkbenchTab({
                 }
                 className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
               >
-                Reset
+                Reset Filter
               </button>
             )}
           </div>
-        </div>
+        ) : null}
       </section>
 
       {/* Per-Ruta Grouped Table Sorted Strictly by NKS -> NuRT (1..10) */}
@@ -836,10 +861,10 @@ export function WorkbenchTab({
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-[#09121F] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   <th className="py-3 px-4 text-center whitespace-nowrap">NKS</th>
-                  <th className="py-3 px-3 text-center whitespace-nowrap">NuRT</th>
-                  <th className="py-3 px-3 whitespace-nowrap">SLS / KRT & Wilayah</th>
+                  <th className="py-3 px-3 text-center whitespace-nowrap">NURT</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Nama KRT & Wilayah</th>
                   <th className="py-3 px-3 whitespace-nowrap">Daftar Anomali Ruta (Klik Kode)</th>
-                  <th className="py-3 px-3 text-center whitespace-nowrap">Progres Ruta</th>
+                  <th className="py-3 px-3 text-center whitespace-nowrap">Status</th>
                   <th className="py-3 px-3 whitespace-nowrap">PML & PCL</th>
                   <th className="py-3 px-4 text-center whitespace-nowrap">Aksi</th>
                 </tr>
@@ -852,10 +877,17 @@ export function WorkbenchTab({
                     firstItem,
                     Boolean(quarter?.isLocked)
                   );
-                  const allDone = group.belumCount === 0;
                   const rutaNotes = group.items
                     .filter((i) => i.status === 'dibiarkan' && i.confirmationNote.trim())
                     .map((i) => i.confirmationNote.trim());
+                  const singleUniformStatus =
+                    group.items.length === group.belumCount
+                      ? 'belum_diperiksa'
+                      : group.items.length === group.diperbaikiCount
+                      ? 'diperbaiki'
+                      : group.items.length === group.dibiarkanCount
+                      ? 'dibiarkan'
+                      : null;
 
                   return (
                     <tr
@@ -886,7 +918,11 @@ export function WorkbenchTab({
                           {group.items.map((item) => {
                             const pairs = parseDynamicValuePairs(item.initialValue);
                             const artChip = pairs.find((p) =>
-                              /^r301$/i.test(p.key)
+                              /^(r301|no_urut_art)$/i.test(p.key)
+                            );
+                            const webMatch = checkWebSerutiNoteMatch(
+                              item.anomalyCode,
+                              item.anomalyDescription
                             );
                             return (
                               <button
@@ -896,7 +932,11 @@ export function WorkbenchTab({
                                   e.stopPropagation();
                                   openRuta(group, item);
                                 }}
-                                title={`${item.anomalyCode.toUpperCase()} · ${getStatusLabel(item.status)} · ${item.initialValue}`}
+                                title={`${item.anomalyCode.toUpperCase()} · ${getStatusLabel(item.status)}${
+                                  webMatch.status === 'matched'
+                                    ? ` · Terverifikasi ${webMatch.expectedTag} di Web SERUTI`
+                                    : ''
+                                } · ${item.initialValue}`}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-data text-[11px] font-semibold transition-transform hover:scale-[1.03] cursor-pointer ${statusChipClasses(
                                   item.status
                                 )}`}
@@ -907,9 +947,14 @@ export function WorkbenchTab({
                                     (ART {artChip.value})
                                   </span>
                                 )}
-                                {item.status !== 'belum_diperiksa' && (
+                                {webMatch.status === 'matched' ? (
+                                  <BadgeCheck
+                                    className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
+                                    aria-label="Sesuai di Web SERUTI"
+                                  />
+                                ) : item.status !== 'belum_diperiksa' ? (
                                   <Check className="w-3 h-3" />
-                                )}
+                                ) : null}
                               </button>
                             );
                           })}
@@ -921,7 +966,7 @@ export function WorkbenchTab({
                               e.stopPropagation();
                               void handleCopySavedNote(
                                 rutaNotes.join('\n'),
-                                `${rutaNotes.length} catatan blok Web SERUTI untuk NuRT ${group.noRuta} disalin ke clipboard.`
+                                `${rutaNotes.length} catatan blok Web SERUTI untuk NURT ${group.noRuta} disalin ke clipboard.`
                               );
                             }}
                             className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-[#0284C7] dark:text-cyan-400 hover:underline cursor-pointer"
@@ -931,16 +976,46 @@ export function WorkbenchTab({
                           </button>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border font-data text-[11px] font-bold ${
-                            allDone
-                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                              : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
-                          }`}
-                        >
-                          {group.selesaiCount}/{group.items.length}
-                        </span>
+                      <td className="py-3 px-3 text-center">
+                        {singleUniformStatus ? (
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${statusChipClasses(
+                              singleUniformStatus
+                            )}`}
+                          >
+                            {getStatusLabel(singleUniformStatus)}
+                          </span>
+                        ) : (
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            {group.diperbaikiCount > 0 && (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
+                                  'diperbaiki'
+                                )}`}
+                              >
+                                Diperbaiki ({group.diperbaikiCount})
+                              </span>
+                            )}
+                            {group.dibiarkanCount > 0 && (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
+                                  'dibiarkan'
+                                )}`}
+                              >
+                                Dibiarkan ({group.dibiarkanCount})
+                              </span>
+                            )}
+                            {group.belumCount > 0 && (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-semibold whitespace-nowrap ${statusChipClasses(
+                                  'belum_diperiksa'
+                                )}`}
+                              >
+                                Belum ({group.belumCount})
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
@@ -1019,16 +1094,13 @@ export function WorkbenchTab({
       {activeRuta && activeRecord && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-[2px]"
-          onClick={() => {
-            setActiveRutaKey(null);
-            setActiveAnomalyId(null);
-          }}
+          onClick={closePopup}
         >
           <div
             className="w-[96vw] max-w-5xl max-h-[95dvh] rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F5FAFD] dark:bg-[#08101A] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Row 1: Ruta Header + Prev/Next Ruta Switcher */}
+            {/* Row 1: Ruta Header (Nama KRT Prominent!) + Prev/Next Ruta Switcher */}
             <div className="px-4 sm:px-5 py-3 bg-white dark:bg-[#0D1726] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 font-data text-[11px] font-bold text-slate-800 dark:text-slate-200">
@@ -1036,11 +1108,19 @@ export function WorkbenchTab({
                   NKS {activeRuta.nks}
                 </span>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300">
-                  NuRT {activeRuta.noRuta}
+                  NURT {activeRuta.noRuta}
                 </span>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate max-w-[240px] sm:max-w-[340px]">
-                  {activeRuta.namaKrt}
-                </h2>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 shrink-0">
+                    KRT:
+                  </span>
+                  <h2
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate max-w-[230px] sm:max-w-[340px]"
+                    title={activeRecord.namaKrt || activeRuta.namaKrt}
+                  >
+                    {activeRecord.namaKrt || activeRuta.namaKrt}
+                  </h2>
+                </div>
                 <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 font-data text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                   {activeRuta.selesaiCount}/{activeRuta.items.length} selesai
                 </span>
@@ -1070,10 +1150,7 @@ export function WorkbenchTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveRutaKey(null);
-                    setActiveAnomalyId(null);
-                  }}
+                  onClick={closePopup}
                   className="p-1.5 ml-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   aria-label="Tutup popup"
                 >
@@ -1082,7 +1159,7 @@ export function WorkbenchTab({
               </div>
             </div>
 
-            {/* Row 2: Per-Ruta Multi-Anomaly Switcher Strip (Finish all anomalies of 1 Ruta without closing!) */}
+            {/* Row 2: Per-Ruta Multi-Anomaly Switcher Strip */}
             <div className="px-4 sm:px-5 py-2 bg-slate-50/90 dark:bg-[#0A1320] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
@@ -1091,7 +1168,11 @@ export function WorkbenchTab({
                 {activeRuta.items.map((item) => {
                   const isSelected = item.id === activeRecord.id;
                   const pairs = parseDynamicValuePairs(item.initialValue);
-                  const artChip = pairs.find((p) => /^r301$/i.test(p.key));
+                  const artChip = pairs.find((p) => /^(r301|no_urut_art)$/i.test(p.key));
+                  const itemMatch = checkWebSerutiNoteMatch(
+                    item.anomalyCode,
+                    item.anomalyDescription
+                  );
                   return (
                     <button
                       key={item.id}
@@ -1110,9 +1191,11 @@ export function WorkbenchTab({
                           ART {artChip.value}
                         </span>
                       )}
-                      {item.status !== 'belum_diperiksa' && (
+                      {itemMatch.status === 'matched' ? (
+                        <BadgeCheck className="w-3.5 h-3.5" />
+                      ) : item.status !== 'belum_diperiksa' ? (
                         <Check className="w-3 h-3" />
-                      )}
+                      ) : null}
                     </button>
                   );
                 })}
@@ -1135,9 +1218,9 @@ export function WorkbenchTab({
               )}
             </div>
 
-            {/* Compact 2-Column Body — Auto-Sized to Fit Viewport Without Scroll */}
+            {/* Compact 2-Column Body */}
             <div className="p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 overflow-y-auto lg:overflow-visible">
-              {/* LEFT COLUMN: Metadata Chips + Dynamic Column Values (Q16 & Future Anomalies) + Official Guide */}
+              {/* LEFT COLUMN: Metadata Chips + Dynamic Values + Pulled Web SERUTI Blok Catatan + Official Guide */}
               <div className="lg:col-span-6 flex flex-col gap-3 min-w-0">
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-3.5 space-y-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1149,7 +1232,7 @@ export function WorkbenchTab({
                       <User className="w-3 h-3" />
                       PML: {activeRecord.pmlName}
                     </span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#08101A] text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-violet-200 dark:border-violet-800/70 bg-violet-50 dark:bg-violet-950/45 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
                       PCL: {activeRecord.pplName}
                     </span>
                     <span
@@ -1161,42 +1244,62 @@ export function WorkbenchTab({
                     </span>
                   </div>
 
-                  {/* Dynamic Column Chips (e.g. Q16: r301=3, r306=21, r307=8, r456k3=0 or any future columns!) */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                    {dynamicPairs.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {dynamicPairs.map((pair, idx) => (
-                          <span
-                            key={`${pair.key}-${idx}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 font-data text-[11px]"
-                          >
-                            <span className="font-semibold text-rose-700 dark:text-rose-300">
-                              {pair.key}:
-                            </span>
-                            <span className="font-bold text-slate-900 dark:text-white">
-                              {pair.value}
-                            </span>
+                  {/* Dynamic Column Chips (e.g. Q16: no_urut_art, hub_krt, umur_art, r307, r456k3) */}
+                  {dynamicPairs.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+                      {dynamicPairs.map((pair, idx) => (
+                        <span
+                          key={`${pair.key}-${idx}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 font-data text-[11px]"
+                        >
+                          <span className="font-semibold text-rose-700 dark:text-rose-300">
+                            {pair.key}:
                           </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 font-data text-[11px] font-semibold text-[#0369A1] dark:text-sky-300">
-                          {activeRecord.variableName}
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {pair.value}
+                          </span>
                         </span>
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 font-data text-xs font-bold text-rose-700 dark:text-rose-300">
-                          {activeRecord.initialValue}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                      ))}
+                    </div>
+                  )}
 
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-snug">
-                    {activeRecord.anomalyDescription}
-                  </p>
+                  {/* Pulled Web SERUTI Blok Catatan (Genuine data ONLY — zero misleading rule fallback!) */}
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        <FileText className="w-3 h-3 text-slate-400" />
+                        Isi Blok Catatan (Tarikan Web SERUTI)
+                      </span>
+                      {activeWebNoteCheck?.status === 'matched' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <BadgeCheck className="w-3 h-3" />
+                          Sesuai di Web SERUTI ({activeWebNoteCheck.expectedTag})
+                        </span>
+                      ) : activeWebNoteCheck?.status === 'missing_tag' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                          Belum ada {activeWebNoteCheck.expectedTag} di Web SERUTI
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                          Kosong
+                        </span>
+                      )}
+                    </div>
+                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] px-3 py-2">
+                      {activeWebNoteCheck?.cleanedNote ? (
+                        <p className="font-data text-xs text-slate-800 dark:text-slate-100 whitespace-pre-line break-words leading-relaxed">
+                          {activeWebNoteCheck.cleanedNote}
+                        </p>
+                      ) : (
+                        <p className="text-xs italic text-slate-500 dark:text-slate-400">
+                          Tidak ada isi di blok catatan
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                {/* Official Guide */}
+                {/* Official Guide (Keterangan on its own new line!) */}
                 <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3.5 space-y-2 flex-1">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[#0369A1] dark:text-cyan-300">
@@ -1210,7 +1313,7 @@ export function WorkbenchTab({
                     )}
                   </div>
                   {activeGuide && parsedActiveGuide ? (
-                    <div className="space-y-2 text-[11.5px] leading-snug max-h-[25dvh] overflow-y-auto pr-1">
+                    <div className="space-y-2.5 text-[11.5px] leading-snug max-h-[25dvh] overflow-y-auto pr-1">
                       {parsedActiveGuide.validationRule && (
                         <div className="rounded-lg border border-sky-200/90 dark:border-sky-800/70 bg-white/85 dark:bg-[#08101A] px-2.5 py-1.5">
                           <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#0369A1] dark:text-sky-400">
@@ -1221,13 +1324,13 @@ export function WorkbenchTab({
                           </code>
                         </div>
                       )}
-                      <p className="text-slate-700 dark:text-slate-200">
-                        <strong className="text-slate-900 dark:text-white">
+                      <div className="text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                        <strong className="block mb-0.5 text-slate-900 dark:text-white">
                           Keterangan:
-                        </strong>{' '}
+                        </strong>
                         {parsedActiveGuide.explanation}
-                      </p>
-                      <div className="pt-1.5 border-t border-sky-200/80 dark:border-sky-800/60 text-slate-800 dark:text-slate-200 whitespace-pre-line">
+                      </div>
+                      <div className="pt-2 border-t border-sky-200/80 dark:border-sky-800/60 text-slate-800 dark:text-slate-200 whitespace-pre-line">
                         <strong className="block mb-0.5 text-slate-900 dark:text-white">
                           Instruksi Perbaikan:
                         </strong>
@@ -1246,7 +1349,7 @@ export function WorkbenchTab({
                 </div>
               </div>
 
-              {/* RIGHT COLUMN: Role & Ownership-Protected 2-Status Confirmation Panel */}
+              {/* RIGHT COLUMN: Locked Saved View + Edit Button OR Clear 2-Card Interactive Selector */}
               <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1726] p-3.5 flex flex-col justify-between gap-3">
                 <div className="space-y-3">
                   {!editPerm.allowed && (
@@ -1256,163 +1359,279 @@ export function WorkbenchTab({
                     </div>
                   )}
 
-                  {/* Status Decision Cards */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      disabled={!editPerm.allowed}
-                      onClick={() => handleChooseDecision('diperbaiki')}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
-                        decision === 'diperbaiki'
-                          ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950/45'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#08101A] hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                          Diperbaiki
-                        </span>
-                        {decision === 'diperbaiki' && (
-                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                        Sudah diubah di Web SERUTI
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!editPerm.allowed}
-                      onClick={() => handleChooseDecision('dibiarkan')}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
-                        decision === 'dibiarkan'
-                          ? 'border-amber-500 dark:border-amber-400 bg-amber-50 dark:bg-amber-950/45'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#08101A] hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-amber-800 dark:text-amber-300">
-                          Dibiarkan
-                        </span>
-                        {decision === 'dibiarkan' && (
-                          <Check className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                        Wajib catatan & auto-format
-                      </p>
-                    </button>
-                  </div>
-
-                  {decision === null ? (
-                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-[#08101A] p-4 space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
-                        <AlertCircle className="w-4 h-4 text-[#0284C7] dark:text-sky-400 shrink-0" />
-                        Belum Ada Status Dipilih
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        Silakan pilih <strong className="text-emerald-700 dark:text-emerald-300">Diperbaiki</strong> jika nilai sudah diubah di Web SERUTI, atau pilih <strong className="text-amber-700 dark:text-amber-300">Dibiarkan</strong> jika sesuai kondisi lapangan untuk membuat format blok catatan otomatis.
-                      </p>
-                    </div>
-                  ) : decision === 'diperbaiki' ? (
-                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-[#0B221B] p-4 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        Tidak Perlu Mengisi Catatan
-                      </div>
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                        Perubahan dan perbaikan isian dilakukan langsung pada platform{' '}
-                        <strong className="text-slate-900 dark:text-white">
-                          Web SERUTI
-                        </strong>
-                        . Klik tombol <strong>Simpan Konfirmasi</strong> setelah Anda memastikan nilai sudah diperbaiki di Web SERUTI.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            Alasan / Penjelasan Lapangan{' '}
-                            <span className="text-rose-600 dark:text-rose-400 font-bold">
-                              (Wajib)
-                            </span>
-                          </label>
-                          <span className="font-data text-[10px] text-slate-400">
-                            {rawNote.length}/{FIELD_LIMITS.NOTE_MAX - 30}
-                          </span>
-                        </div>
-                        <textarea
-                          ref={noteInputRef}
-                          rows={3}
-                          disabled={!editPerm.allowed}
-                          maxLength={FIELD_LIMITS.NOTE_MAX - 30}
-                          value={rawNote}
-                          onChange={(e) => setRawNote(e.target.value)}
-                          placeholder="Contoh: memang tidak ada ruta yang masih bersekolah"
-                          className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/25 resize-none disabled:opacity-60 ${
-                            rawNote.trim().length < FIELD_LIMITS.NOTE_MIN_DIBIARKAN
-                              ? 'border-amber-400 dark:border-amber-500'
-                              : 'border-slate-200 dark:border-slate-700'
-                          }`}
-                        />
-                        {editPerm.allowed &&
-                          rawNote.trim().length < FIELD_LIMITS.NOTE_MIN_DIBIARKAN && (
-                            <p className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              Minimal 3 karakter untuk mengonversi ke format blok catatan Web SERUTI.
-                            </p>
-                          )}
-                      </div>
-
-                      <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3 space-y-1">
+                  {isAlreadyFilled && !isEditing ? (
+                    /* LOCKED READ-ONLY SUMMARY MODE FOR ALREADY-FILLED ANOMALIES */
+                    <div className="space-y-3">
+                      <div
+                        className={`rounded-xl border p-4 space-y-2 ${
+                          activeRecord.status === 'diperbaiki'
+                            ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-[#0B221B]'
+                            : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/75 dark:bg-[#231B0E]'
+                        }`}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0369A1] dark:text-cyan-300">
-                            Format Blok Catatan Web SERUTI (Siap Copas)
-                          </span>
-                          {formattedStandardNote && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCopySavedNote(formattedStandardNote)}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0284C7] dark:text-cyan-400 hover:underline cursor-pointer"
+                          <div className="flex items-center gap-2 text-xs font-bold">
+                            <CheckCircle2
+                              className={`w-4 h-4 shrink-0 ${
+                                activeRecord.status === 'diperbaiki'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            />
+                            <span
+                              className={
+                                activeRecord.status === 'diperbaiki'
+                                  ? 'text-emerald-800 dark:text-emerald-200'
+                                  : 'text-amber-900 dark:text-amber-200'
+                              }
                             >
-                              <Copy className="w-3 h-3" />
-                              Salin
-                            </button>
+                              Status Tersimpan: {getStatusLabel(activeRecord.status)}
+                            </span>
+                          </div>
+                          {activeWebNoteCheck?.status === 'matched' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-semibold">
+                              <BadgeCheck className="w-3 h-3" />
+                              Match Web SERUTI
+                            </span>
                           )}
                         </div>
-                        <p className="font-data text-xs font-semibold text-slate-900 dark:text-white break-words">
-                          {formattedStandardNote ||
-                            `#${activeRecord.anomalyCode.toUpperCase()} : (ketik penjelasan di atas)`}
+                        <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          {activeRecord.status === 'diperbaiki'
+                            ? 'Anomali ini telah dikonfirmasi sudah diubah dan diperbaiki langsung pada platform Web SERUTI.'
+                            : 'Anomali ini dikonfirmasi dibiarkan sesuai kondisi lapangan dengan catatan standar Web SERUTI di bawah ini.'}
                         </p>
                       </div>
-                    </div>
-                  )}
 
-                  {activeRecord.confirmedBy && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Terakhir dikonfirmasi oleh{' '}
-                      <strong className="text-slate-700 dark:text-slate-200">
-                        {activeRecord.confirmedBy}
-                      </strong>
-                    </p>
+                      {activeRecord.status === 'dibiarkan' && activeRecord.confirmationNote && (
+                        <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0369A1] dark:text-cyan-300">
+                              Format Blok Catatan Tersimpan (Siap Copas)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopySavedNote(activeRecord.confirmationNote)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#08101A] border border-sky-200 dark:border-sky-800 text-[11px] font-semibold text-[#0284C7] dark:text-cyan-300 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              Salin Catatan
+                            </button>
+                          </div>
+                          <p className="font-data text-xs font-semibold text-slate-900 dark:text-white break-words select-all">
+                            {activeRecord.confirmationNote}
+                          </p>
+                        </div>
+                      )}
+
+                      {activeRecord.confirmedBy && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Terakhir dikonfirmasi oleh{' '}
+                          <strong className="text-slate-700 dark:text-slate-200">
+                            {activeRecord.confirmedBy}
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    /* INTERACTIVE EDIT / NEW FILL MODE WITH CLEAR 2-CARD SELECTION CUE */
+                    <>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                            <MousePointerClick className="w-3.5 h-3.5 text-[#0284C7] dark:text-cyan-400" />
+                            Langkah 1 · Klik salah satu status di bawah ini:
+                          </span>
+                          {!decision && (
+                            <span className="text-[10.5px] font-semibold text-rose-600 dark:text-rose-400">
+                              Wajib dipilih
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            disabled={!editPerm.allowed}
+                            onClick={() => handleChooseDecision('diperbaiki')}
+                            className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                              decision === 'diperbaiki'
+                                ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950/45 shadow-xs'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#08101A] hover:border-emerald-400 dark:hover:border-emerald-500 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                                1. Diperbaiki
+                              </span>
+                              <span
+                                className={`w-4 h-4 rounded-full border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                                  decision === 'diperbaiki'
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0D1726]'
+                                }`}
+                              >
+                                {decision === 'diperbaiki' && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                              Klik jika nilai sudah diubah di Web SERUTI
+                            </p>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!editPerm.allowed}
+                            onClick={() => handleChooseDecision('dibiarkan')}
+                            className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                              decision === 'dibiarkan'
+                                ? 'border-amber-500 dark:border-amber-400 bg-amber-50 dark:bg-amber-950/45 shadow-xs'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#08101A] hover:border-amber-400 dark:hover:border-amber-500 hover:bg-amber-50/40 dark:hover:bg-amber-950/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                                2. Dibiarkan
+                              </span>
+                              <span
+                                className={`w-4 h-4 rounded-full border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                                  decision === 'dibiarkan'
+                                    ? 'border-amber-500 bg-amber-500 text-white'
+                                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0D1726]'
+                                }`}
+                              >
+                                {decision === 'dibiarkan' && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                              Klik jika sesuai lapangan (wajib catatan)
+                            </p>
+                          </button>
+                        </div>
+                      </div>
+
+                      {decision === null ? (
+                        <div className="rounded-xl border border-dashed border-sky-300 dark:border-sky-800 bg-sky-50/60 dark:bg-[#091827] p-4 space-y-1.5">
+                          <div className="flex items-center gap-2 text-xs font-bold text-[#0369A1] dark:text-cyan-300">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            Silakan Klik Salah Satu Kotak Pilihan di Atas
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            Pilih kotak <strong className="text-emerald-700 dark:text-emerald-300">1. Diperbaiki</strong> jika Anda sudah memperbaiki isian di Web SERUTI, atau pilih <strong className="text-amber-700 dark:text-amber-300">2. Dibiarkan</strong> jika kondisi lapangan memang demikian agar sistem membuatkan teks blok catatan otomatis (HURUF BESAR).
+                          </p>
+                        </div>
+                      ) : decision === 'diperbaiki' ? (
+                        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-[#0B221B] p-4 space-y-2">
+                          <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            Tidak Perlu Mengisi Catatan
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                            Perubahan dan perbaikan isian dilakukan langsung pada platform{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              Web SERUTI
+                            </strong>
+                            . Klik tombol <strong>Simpan Konfirmasi Diperbaiki</strong> setelah Anda memastikan nilai sudah diubah di Web SERUTI.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                Langkah 2 · Alasan / Penjelasan Lapangan{' '}
+                                <span className="text-rose-600 dark:text-rose-400 font-bold">
+                                  (Wajib)
+                                </span>
+                              </label>
+                              <span className="font-data text-[10px] text-slate-400">
+                                {rawNote.length}/{FIELD_LIMITS.NOTE_MAX - 30}
+                              </span>
+                            </div>
+                            <textarea
+                              ref={noteInputRef}
+                              rows={3}
+                              disabled={!editPerm.allowed}
+                              maxLength={FIELD_LIMITS.NOTE_MAX - 30}
+                              value={rawNote}
+                              onChange={(e) => setRawNote(e.target.value)}
+                              placeholder="Contoh: memang tidak ada ruta yang masih bersekolah"
+                              className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/25 resize-none disabled:opacity-60 ${
+                                rawNote.trim().length < FIELD_LIMITS.NOTE_MIN_DIBIARKAN
+                                  ? 'border-amber-400 dark:border-amber-500'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
+                            />
+                            {editPerm.allowed &&
+                              rawNote.trim().length < FIELD_LIMITS.NOTE_MIN_DIBIARKAN && (
+                                <p className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                  Minimal 3 karakter untuk mengonversi ke format blok catatan Web SERUTI.
+                                </p>
+                              )}
+                          </div>
+
+                          <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#0369A1] dark:text-cyan-300">
+                                Format Blok Catatan Web SERUTI (Auto HURUF BESAR)
+                              </span>
+                              {formattedStandardNote && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopySavedNote(formattedStandardNote)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0284C7] dark:text-cyan-400 hover:underline cursor-pointer"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  Salin
+                                </button>
+                              )}
+                            </div>
+                            <p className="font-data text-xs font-semibold text-slate-900 dark:text-white break-words">
+                              {formattedStandardNote ||
+                                `#${activeRecord.anomalyCode.toUpperCase()} : (KETIK PENJELASAN DI ATAS)`}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
-                {/* Action Footer */}
+                {/* Action Footer: Edit Button when Saved, Submit Button ONLY when New or Editing */}
                 <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveRutaKey(null);
-                      setActiveAnomalyId(null);
-                    }}
-                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Tutup
-                  </button>
-                  {editPerm.allowed && (
+                  {isAlreadyFilled && isEditing ? (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => syncFormToRecord(activeRecord)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Batal Edit
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={closePopup}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  )}
+
+                  {editPerm.allowed && isAlreadyFilled && !isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditing(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Edit Konfirmasi
+                    </button>
+                  )}
+
+                  {editPerm.allowed && isEditing && (
                     <button
                       type="button"
                       disabled={saving || !decision}
@@ -1424,6 +1643,10 @@ export function WorkbenchTab({
                         ? 'Menyimpan...'
                         : !decision
                         ? 'Pilih Status Terlebih Dahulu'
+                        : isAlreadyFilled
+                        ? decision === 'dibiarkan'
+                          ? 'Simpan Perubahan & Salin Catatan'
+                          : 'Simpan Perubahan Diperbaiki'
                         : decision === 'dibiarkan'
                         ? 'Simpan & Salin Format Catatan'
                         : 'Simpan Konfirmasi Diperbaiki'}

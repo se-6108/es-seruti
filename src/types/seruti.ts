@@ -113,7 +113,7 @@ export const FIELD_LIMITS = {
   AREA_MAX: 100,
   ANOMALY_CODE_MAX: 60,
   ANOMALY_CATEGORY_MAX: 120,
-  ANOMALY_DESC_MAX: 500,
+  ANOMALY_DESC_MAX: 1500,
   VARIABLE_NAME_MAX: 100,
   VALUE_MAX: 200,
   NOTE_MAX: 1500,
@@ -292,8 +292,8 @@ export function parseDynamicValuePairs(initialValue: string): { key: string; val
 }
 
 /**
- * Formats an officer's explanation into the official Web SERUTI note block syntax:
- * `#Q16 : memang tidak ada ruta yang masih bersekolah`
+ * Formats an officer's explanation into the official Web SERUTI note block syntax
+ * in strict UPPERCASE: `#Q16 : MEMANG TIDAK ADA RUTA YANG MASIH BERSEKOLAH`
  */
 export function formatWebSerutiNote(anomalyCode: string, rawNote: string): string {
   const code = String(anomalyCode || '')
@@ -302,9 +302,10 @@ export function formatWebSerutiNote(anomalyCode: string, rawNote: string): strin
     .toUpperCase();
   const trimmed = String(rawNote || '').trim();
   if (!trimmed) return '';
-  if (!code) return trimmed;
+  if (!code) return trimmed.toUpperCase();
   const prefixRegex = new RegExp(`^#?${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i');
-  const body = trimmed.replace(prefixRegex, '').trim();
+  const body = trimmed.replace(prefixRegex, '').trim().toUpperCase();
+  if (!body) return '';
   return `#${code} : ${body}`;
 }
 
@@ -320,4 +321,60 @@ export function stripWebSerutiPrefix(anomalyCode: string, storedNote: string): s
   if (!code || !trimmed) return trimmed;
   const prefixRegex = new RegExp(`^#?${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i');
   return trimmed.replace(prefixRegex, '').trim();
+}
+
+/**
+ * Extracts ONLY real pulled Web SERUTI `blok catatan` text from `anomalyDescription`.
+ * Filters out legacy auto-injected fallback descriptions (`[Rule: ...]`, `Anomali Q... · ...`, `Anomali kode ...`)
+ * so users never see misleading rule text disguised as a Web SERUTI note block.
+ */
+export function extractPulledWebSerutiNote(rawDescription: string | undefined | null): string {
+  let text = String(rawDescription || '').trim();
+  if (!text) return '';
+  if (/^Catatan Web SERUTI\s*:\s*/i.test(text)) {
+    text = text.replace(/^Catatan Web SERUTI\s*:\s*/i, '').trim();
+  }
+  if (
+    /^\[Rule:/i.test(text) ||
+    /^Anomali\s+kode\s+/i.test(text) ||
+    /^Anomali\s+Q\d+[A-Z]?\s*·/i.test(text)
+  ) {
+    return '';
+  }
+  return text;
+}
+
+export type WebSerutiNoteMatchStatus = 'matched' | 'missing_tag' | 'empty';
+
+/**
+ * Checks via regex whether the pulled Web SERUTI `blok catatan` contains the corresponding `#<KODE>`
+ * (e.g. `#Q12`, `#Q16`, case-insensitive with strict alphanumeric boundary so `#Q1` never matches `#Q16`).
+ */
+export function checkWebSerutiNoteMatch(
+  anomalyCode: string,
+  rawDescription: string | undefined | null
+): {
+  status: WebSerutiNoteMatchStatus;
+  cleanedNote: string;
+  expectedTag: string;
+} {
+  const code = String(anomalyCode || '')
+    .trim()
+    .replace(/^#+/, '')
+    .toUpperCase();
+  const expectedTag = code ? `#${code}` : '';
+  const cleanedNote = extractPulledWebSerutiNote(rawDescription);
+  if (!cleanedNote) {
+    return { status: 'empty', cleanedNote: '', expectedTag };
+  }
+  if (!code) {
+    return { status: 'missing_tag', cleanedNote, expectedTag };
+  }
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`#\\s*${escaped}(?![A-Z0-9])`, 'i');
+  return {
+    status: pattern.test(cleanedNote) ? 'matched' : 'missing_tag',
+    cleanedNote,
+    expectedTag,
+  };
 }

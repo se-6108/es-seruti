@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BadgeCheck,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   FileSpreadsheet,
   Lock,
   MailPlus,
+  MapPin,
   Pencil,
   Plus,
   Search,
@@ -40,6 +42,7 @@ import {
   createQuarterPeriod,
   deleteAllowedEmail,
   deleteAnomalyGuide,
+  deleteSingleAllocation,
   fetchAllowedEmails,
   seedOfficialGuidesToQuarter,
   toggleQuarterLock,
@@ -49,6 +52,7 @@ import {
   uploadGuidesBatch,
   upsertAllowedEmail,
   upsertAnomalyGuide,
+  upsertSingleAllocation,
 } from '../lib/serutiService';
 import { escapeHtml, promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
@@ -76,7 +80,7 @@ interface AdminTabProps {
   onRefreshAll: (selectQuarterId?: string) => Promise<void>;
 }
 
-type AdminSection = 'upload' | 'guides' | 'quarters' | 'users';
+type AdminSection = 'upload' | 'allocations' | 'guides' | 'quarters' | 'users';
 type DataUploadKind = Exclude<UploadKind, 'emails'>;
 
 export function AdminTab({
@@ -137,9 +141,25 @@ export function AdminTab({
   const [guideSaving, setGuideSaving] = useState(false);
   const [seedingGuides, setSeedingGuides] = useState(false);
 
+  // Section: Kelola Alokasi Petugas (Direct CRUD without re-uploading file)
+  const [allocSearch, setAllocSearch] = useState('');
+  const [allocFormOpen, setAllocFormOpen] = useState(false);
+  const [editingAllocId, setEditingAllocId] = useState<string | null>(null);
+  const [allocNksInput, setAllocNksInput] = useState('');
+  const [allocKodeWilInput, setAllocKodeWilInput] = useState('');
+  const [allocKecInput, setAllocKecInput] = useState('');
+  const [allocDesaInput, setAllocDesaInput] = useState('');
+  const [allocPmlInput, setAllocPmlInput] = useState('');
+  const [allocPclInput, setAllocPclInput] = useState('');
+  const [allocSlsInput, setAllocSlsInput] = useState('');
+  const [allocKlasInput, setAllocKlasInput] = useState('');
+  const [allocSyncAnomalies, setAllocSyncAnomalies] = useState(true);
+  const [allocSaving, setAllocSaving] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const emailFileInputRef = useRef<HTMLInputElement | null>(null);
   const guideFormRef = useRef<HTMLDivElement | null>(null);
+  const allocFormRef = useRef<HTMLDivElement | null>(null);
   const actorName = userProfile.displayName || userProfile.email;
 
   const knownPmlNames = useMemo(() => {
@@ -260,6 +280,44 @@ export function AdminTab({
       : uploadKind === 'allocations'
       ? allocPreview
       : guidePreview;
+
+  // Cross-check re-uploaded anomaly pull against existing Es Serut-I "Dibiarkan" records via #KODE regex
+  const reuploadVerificationSummary = useMemo(() => {
+    if (!anomalyPreview) return null;
+    const existingByKey = new Map(
+      anomalies.map((a) => [a.recordKey.toLowerCase(), a])
+    );
+
+    let dibiarkanInUpload = 0;
+    let dibiarkanMatched = 0;
+    let dibiarkanUnmatched = 0;
+
+    for (const row of anomalyPreview.validRows) {
+      const existing = existingByKey.get(row.recordKey.toLowerCase());
+      if (existing && existing.status === 'dibiarkan') {
+        dibiarkanInUpload += 1;
+        if (row.webNoteMatchStatus === 'matched') {
+          dibiarkanMatched += 1;
+        } else {
+          dibiarkanUnmatched += 1;
+        }
+      }
+    }
+
+    const totalMatched = anomalyPreview.webNoteMatchedCount ?? 0;
+    const totalMissingTag = anomalyPreview.webNoteMissingTagCount ?? 0;
+    const totalEmpty = anomalyPreview.webNoteEmptyCount ?? 0;
+
+    return {
+      totalMatched,
+      totalUnmatched: totalMissingTag + totalEmpty,
+      totalMissingTag,
+      totalEmpty,
+      dibiarkanInUpload,
+      dibiarkanMatched,
+      dibiarkanUnmatched,
+    };
+  }, [anomalyPreview, anomalies]);
 
   const handleCommitUpload = async () => {
     if (!selectedQuarter || !activePreview) return;
@@ -713,12 +771,136 @@ export function AdminTab({
     }
   };
 
+  // --- Kelola Alokasi Petugas (CRUD) ---
+  const filteredAllocations = useMemo(() => {
+    const q = allocSearch.trim().toLowerCase();
+    if (!q) return allocations;
+    return allocations.filter((a) => {
+      const hay = `${a.nks} ${a.kodeWilayah} ${a.kecamatan} ${a.desa} ${a.pmlName} ${a.pplName} ${a.pplCode} ${a.pmlCode}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allocations, allocSearch]);
+
+  const openCreateAllocationForm = () => {
+    setEditingAllocId(null);
+    setAllocNksInput('');
+    setAllocKodeWilInput('');
+    setAllocKecInput('');
+    setAllocDesaInput('');
+    setAllocPmlInput('');
+    setAllocPclInput('');
+    setAllocSlsInput('');
+    setAllocKlasInput('');
+    setAllocSyncAnomalies(true);
+    setAllocFormOpen(true);
+    setTimeout(() => allocFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+  };
+
+  const openEditAllocationForm = (alloc: OfficerAllocation) => {
+    setEditingAllocId(alloc.id);
+    setAllocNksInput(alloc.nks || '');
+    setAllocKodeWilInput(alloc.kodeWilayah || '');
+    setAllocKecInput(alloc.kecamatan || '');
+    setAllocDesaInput(alloc.desa || '');
+    setAllocPmlInput(alloc.pmlName || '');
+    setAllocPclInput(alloc.pplName || '');
+    setAllocSlsInput(alloc.pplCode || '');
+    setAllocKlasInput(alloc.pmlCode || '');
+    setAllocSyncAnomalies(true);
+    setAllocFormOpen(true);
+    setTimeout(() => allocFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+  };
+
+  const handleSaveAllocationForm = async () => {
+    if (!selectedQuarter) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Belum Ada Triwulan Aktif',
+        text: 'Pilih atau buat periode triwulan terlebih dahulu sebelum menyimpan alokasi.',
+      });
+      return;
+    }
+
+    setAllocSaving(true);
+    try {
+      const res = await upsertSingleAllocation({
+        quarter: selectedQuarter,
+        existingAllocationId: editingAllocId,
+        nks: allocNksInput,
+        kodeWilayah: allocKodeWilInput,
+        kecamatan: allocKecInput,
+        desa: allocDesaInput,
+        pmlName: allocPmlInput,
+        pplName: allocPclInput,
+        pplCode: allocSlsInput,
+        pmlCode: allocKlasInput,
+        syncAnomalies: allocSyncAnomalies,
+        existingAllocations: allocations,
+        existingAnomalies: anomalies,
+        actorName,
+      });
+      setAllocFormOpen(false);
+      setEditingAllocId(null);
+      await onRefreshAll(selectedQuarter.id);
+      void showToast(
+        'success',
+        `Alokasi NKS ${allocNksInput.trim()} tersimpan${
+          res.syncedAnomaliesCount > 0
+            ? ` (${res.syncedAnomaliesCount} anomali ikut disinkronkan)`
+            : ''
+        }.`
+      );
+    } catch (err) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Gagal Menyimpan Alokasi Petugas',
+        text: err instanceof Error ? err.message : 'Periksa kembali isian formulir.',
+      });
+    } finally {
+      setAllocSaving(false);
+    }
+  };
+
+  const handleDeleteAllocationItem = async (alloc: OfficerAllocation) => {
+    if (!selectedQuarter) return;
+    const confirm = await veritySwal({
+      icon: 'warning',
+      title: `Hapus Alokasi NKS ${alloc.nks}?`,
+      text: `Data alokasi untuk NKS ${alloc.nks} (${alloc.pmlName} / ${alloc.pplName}) akan dihapus dari ${selectedQuarter.label}. Data anomali yang sudah ada tidak terhapus.`,
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Hapus Alokasi',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    try {
+      await deleteSingleAllocation({
+        quarter: selectedQuarter,
+        allocation: alloc,
+        existingAllocations: allocations,
+        actorName,
+      });
+      if (editingAllocId === alloc.id) {
+        setAllocFormOpen(false);
+        setEditingAllocId(null);
+      }
+      await onRefreshAll(selectedQuarter.id);
+      void showToast('success', `Alokasi NKS ${alloc.nks} berhasil dihapus.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Menghapus Alokasi',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Administrasi Data, Kamus Anomali & Registrasi Email
+            Administrasi Data, Alokasi, Kamus & Email
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Target aktif:{' '}
@@ -733,6 +915,7 @@ export function AdminTab({
           {(
             [
               ['upload', 'Upload & Template', Upload],
+              ['allocations', `Alokasi Petugas (${allocations.length})`, MapPin],
               ['guides', `Kamus Anomali (${effectiveGuides.length})`, BookOpen],
               ['quarters', 'Kelola Triwulan I–IV', Calendar],
               ['users', 'Registrasi Email & Peran', Users],
@@ -886,9 +1069,9 @@ export function AdminTab({
                     <Sparkles className="w-4 h-4 text-[#0284C7] dark:text-cyan-400 shrink-0 mt-0.5" />
                     <p className="leading-relaxed">
                       <strong className="text-slate-900 dark:text-white">
-                        Mendukung Q16 & Anomali Kolom Custom Masa Depan:
+                        Verifikasi Otomatis Blok Catatan Web SERUTI (#KODE) & Kolom Dinamis:
                       </strong>{' '}
-                      Anda bisa memilih <strong>beberapa file sekaligus</strong> (misal Query Result Q1–Q21 + Query Result Q16). Sistem hanya mewajibkan kolom <span className="font-data font-semibold">nks</span> dan <span className="font-data font-semibold">anomali</span>; seluruh kolom tambahan apa pun (<span className="font-data">r301, r306, r307, r456k3</span>, atau kolom baru di masa depan) otomatis ditangkap dan tampil sebagai chip detail di popup pemeriksaan!
+                      Upload 1 atau beberapa file sekaligus (mendukung <span className="font-data font-semibold">nama_krt</span>, <span className="font-data font-semibold">nurt</span>, <span className="font-data font-semibold">no_urut_art</span>, serta kolom rincian dinamis; kolom tidak terpakai seperti <span className="font-data">nbs</span> otomatis diabaikan). Saat mengunggah ulang tarikan terbaru, sistem otomatis mengecek isi kolom <span className="font-data font-semibold">catatan / blok_catatan</span> menggunakan regex <span className="font-data font-semibold">#KODE</span> (mis. <span className="font-data font-semibold">#Q12</span>) untuk memverifikasi kesesuaian antara Es Serut-I dan Web SERUTI.
                     </p>
                   </div>
                 )}
@@ -1048,6 +1231,17 @@ export function AdminTab({
                                 Kolom Dinamis: {activePreview.detectedDynamicColumns.join(', ')}
                               </span>
                             )}
+                          {uploadKind === 'anomalies' && reuploadVerificationSummary && (
+                            <>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 font-data font-semibold text-emerald-700 dark:text-emerald-300">
+                                <BadgeCheck className="w-3 h-3" />
+                                Match Web SERUTI (#KODE): {reuploadVerificationSummary.totalMatched} sesuai
+                              </span>
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 font-data font-semibold text-amber-700 dark:text-amber-300">
+                                Belum ada #KODE: {reuploadVerificationSummary.totalUnmatched}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1098,6 +1292,50 @@ export function AdminTab({
                       </div>
                     )}
 
+                    {uploadKind === 'anomalies' && reuploadVerificationSummary && (
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-start gap-2">
+                          <BadgeCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5 text-slate-700 dark:text-slate-300">
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              Hasil Verifikasi Regex Blok Catatan Web SERUTI (#KODE)
+                            </p>
+                            <p>
+                              Dari <strong>{anomalyPreview?.validRows.length ?? 0}</strong> baris tarikan terbaru:{' '}
+                              <strong className="text-emerald-700 dark:text-emerald-300">
+                                {reuploadVerificationSummary.totalMatched} cocok (#KODE ditemukan ✓)
+                              </strong>
+                              ,{' '}
+                              <strong className="text-amber-700 dark:text-amber-300">
+                                {reuploadVerificationSummary.totalMissingTag} ada catatan tapi tanpa tag #KODE
+                              </strong>
+                              , dan{' '}
+                              <strong className="text-slate-600 dark:text-slate-400">
+                                {reuploadVerificationSummary.totalEmpty} blok catatan kosong
+                              </strong>
+                              .
+                            </p>
+                            {reuploadVerificationSummary.dibiarkanInUpload > 0 && (
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                                Audit silang status <strong>Dibiarkan</strong> di Es Serut-I ({reuploadVerificationSummary.dibiarkanInUpload} baris pada file ini):{' '}
+                                <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                                  {reuploadVerificationSummary.dibiarkanMatched} sudah match di Web SERUTI ✓
+                                </span>
+                                {reuploadVerificationSummary.dibiarkanUnmatched > 0 ? (
+                                  <>
+                                    {' · '}
+                                    <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                      {reuploadVerificationSummary.dibiarkanUnmatched} belum ditulis tag #KODE di Web SERUTI
+                                    </span>
+                                  </>
+                                ) : null}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
@@ -1105,10 +1343,11 @@ export function AdminTab({
                             <th className="py-2.5 px-3 text-center">Baris</th>
                             {uploadKind === 'anomalies' && (
                               <>
-                                <th className="py-2.5 px-3 text-center">NKS / NuRT</th>
-                                <th className="py-2.5 px-3">SLS / KRT</th>
+                                <th className="py-2.5 px-3 text-center">NKS / NURT</th>
+                                <th className="py-2.5 px-3">Nama KRT</th>
                                 <th className="py-2.5 px-3 text-center">Kode</th>
                                 <th className="py-2.5 px-3 text-center">Rincian / Nilai Dinamis</th>
+                                <th className="py-2.5 px-3">Blok Catatan Web SERUTI</th>
                                 <th className="py-2.5 px-3">PML / PCL</th>
                               </>
                             )}
@@ -1133,13 +1372,39 @@ export function AdminTab({
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                           {uploadKind === 'anomalies' &&
-                            anomalyPreview?.rows.slice(0, 12).map((r, idx) => (
+                            anomalyPreview?.rows.slice(0, 15).map((r, idx) => (
                               <tr key={`${r.recordKey}-${idx}`}>
                                 <td className="py-2 px-3 text-center font-data text-slate-500">{r.rowIndex}</td>
                                 <td className="py-2 px-3 text-center font-data">{r.nks} / {r.noRuta}</td>
-                                <td className="py-2 px-3 max-w-[190px] truncate">{r.namaKrt}</td>
+                                <td className="py-2 px-3 max-w-[175px] truncate font-medium text-slate-800 dark:text-slate-100">{r.namaKrt}</td>
                                 <td className="py-2 px-3 text-center font-data font-semibold text-[#0284C7] dark:text-sky-400">{r.anomalyCode}</td>
-                                <td className="py-2 px-3 text-center font-data max-w-[240px] truncate">{r.initialValue}</td>
+                                <td className="py-2 px-3 text-center font-data max-w-[200px] truncate">{r.initialValue}</td>
+                                <td className="py-2 px-3 max-w-[220px]">
+                                  {r.webNoteMatchStatus === 'matched' ? (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 font-data text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                        <BadgeCheck className="w-3 h-3" />
+                                        Match #{r.anomalyCode} ✓
+                                      </span>
+                                      <p className="font-data text-[10.5px] text-slate-600 dark:text-slate-300 truncate" title={r.anomalyDescription}>
+                                        {r.anomalyDescription}
+                                      </p>
+                                    </div>
+                                  ) : r.webNoteMatchStatus === 'missing_tag' ? (
+                                    <div className="space-y-0.5">
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 font-data text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                        Belum ada #{r.anomalyCode}
+                                      </span>
+                                      <p className="font-data text-[10.5px] text-slate-500 dark:text-slate-400 truncate" title={r.anomalyDescription}>
+                                        {r.anomalyDescription}
+                                      </p>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                                      Tidak ada isi
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="py-2 px-3">{r.pmlName} · {r.pplName}</td>
                                 <td className="py-2 px-3 text-center">
                                   {r.error ? (
@@ -1212,39 +1477,360 @@ export function AdminTab({
                 </section>
               )}
 
-              {uploadKind === 'allocations' && allocations.length > 0 && (
-                <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              {uploadKind === 'allocations' && (
+                <section className="rounded-2xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                      Alokasi Petugas Terdaftar ({allocations.length} NKS)
+                      Edit Alokasi Tanpa Perlu Upload Ulang ({allocations.length} NKS Terdaftar)
                     </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Ingin menambah, mengubah nama PML/PCL/Wilayah, atau menghapus alokasi NKS tertentu secara langsung? Buka menu <strong>Alokasi Petugas</strong> untuk CRUD cepat sekaligus sinkronisasi otomatis ke anomali terkait.
+                    </p>
                   </div>
-                  <div className="overflow-x-auto max-h-72">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                          <th className="py-2.5 px-4 text-center">NKS</th>
-                          <th className="py-2.5 px-4">Kecamatan / Desa</th>
-                          <th className="py-2.5 px-4">PML</th>
-                          <th className="py-2.5 px-4">PCL</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {allocations.slice(0, 50).map((a) => (
-                          <tr key={a.id}>
-                            <td className="py-2 px-4 text-center font-data">{a.nks}</td>
-                            <td className="py-2 px-4">{a.kecamatan} · {a.desa}</td>
-                            <td className="py-2 px-4 font-medium">{a.pmlName}</td>
-                            <td className="py-2 px-4">{a.pplName}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('allocations')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    Kelola Alokasi Petugas
+                  </button>
                 </section>
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* SECTION: KELOLA ALOKASI PETUGAS (DIRECT CRUD WITHOUT FILE UPLOAD) */}
+      {section === 'allocations' && (
+        <div className="space-y-5">
+          <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Kelola Alokasi Petugas per NKS (Tambah / Edit / Hapus Langsung)
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 font-data font-semibold text-[#0369A1] dark:text-sky-300">
+                    {allocations.length} NKS Terdaftar
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Edit PML, PCL, Kecamatan, Desa, atau Nama SLS langsung di sini tanpa perlu upload Excel/CSV ulang.
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadKind('allocations');
+                    setSection('upload');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload Massal Excel/CSV
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedQuarter}
+                  onClick={openCreateAllocationForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Tambah Alokasi Baru
+                </button>
+              </div>
+            </div>
+
+            {!selectedQuarter && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+                Buat atau pilih periode triwulan aktif terlebih dahulu untuk mengelola alokasi petugas.
+              </div>
+            )}
+
+            <div className="relative max-w-md">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={allocSearch}
+                onChange={(e) => setAllocSearch(e.target.value)}
+                placeholder="Cari NKS, Kecamatan, Desa, Nama SLS, PML, atau PCL..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284C7]/20 focus:border-[#0284C7]"
+              />
+            </div>
+          </section>
+
+          {allocFormOpen && (
+            <section
+              ref={allocFormRef}
+              className="rounded-2xl border-2 border-[#0284C7]/70 dark:border-sky-500/70 bg-white dark:bg-[#0D1826] p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {editingAllocId
+                      ? `Edit Alokasi NKS ${allocNksInput}`
+                      : 'Tambah Alokasi Petugas Baru'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Primary Key menggunakan <strong>NKS</strong> untuk {selectedQuarter?.label}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAllocFormOpen(false);
+                    setEditingAllocId(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Tutup form alokasi"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                <div className="md:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    NKS (Primary Key) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    disabled={Boolean(editingAllocId)}
+                    value={allocNksInput}
+                    onChange={(e) => setAllocNksInput(e.target.value)}
+                    placeholder="Contoh: 150039"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs font-semibold text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Kode Wilayah / Kec (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={allocKodeWilInput}
+                    onChange={(e) => setAllocKodeWilInput(e.target.value)}
+                    placeholder="Contoh: 020"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Kecamatan
+                  </label>
+                  <input
+                    type="text"
+                    value={allocKecInput}
+                    onChange={(e) => setAllocKecInput(e.target.value)}
+                    placeholder="Nama Kecamatan"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Desa / Kelurahan
+                  </label>
+                  <input
+                    type="text"
+                    value={allocDesaInput}
+                    onChange={(e) => setAllocDesaInput(e.target.value)}
+                    placeholder="Nama Desa / Kelurahan"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Nama PML <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    list="known-pmls-alloc-list"
+                    value={allocPmlInput}
+                    onChange={(e) => setAllocPmlInput(e.target.value)}
+                    placeholder="Nama Pengawas (PML)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-4 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Nama PCL
+                  </label>
+                  <input
+                    type="text"
+                    value={allocPclInput}
+                    onChange={(e) => setAllocPclInput(e.target.value)}
+                    placeholder="Nama Pencacah (PCL)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Nama SLS (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={allocSlsInput}
+                    onChange={(e) => setAllocSlsInput(e.target.value)}
+                    placeholder="RT 001 / RW 002"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Klasifikasi (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={allocKlasInput}
+                    onChange={(e) => setAllocKlasInput(e.target.value)}
+                    placeholder="Perkotaan / Perdesaan"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={allocSyncAnomalies}
+                  onChange={(e) => setAllocSyncAnomalies(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
+                />
+                Otomatis sinkronkan perubahan PML, PCL & wilayah ke seluruh anomali yang memiliki NKS ini
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={allocSaving}
+                  onClick={() => {
+                    setAllocFormOpen(false);
+                    setEditingAllocId(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    allocSaving ||
+                    !allocNksInput.trim() ||
+                    (!allocPmlInput.trim() && !allocPclInput.trim())
+                  }
+                  onClick={() => void handleSaveAllocationForm()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {allocSaving ? 'Menyimpan...' : 'Simpan Alokasi'}
+                </button>
+              </div>
+              <datalist id="known-pmls-alloc-list">
+                {knownPmlNames.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+            </section>
+          )}
+
+          <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+            {filteredAllocations.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {allocations.length === 0
+                  ? 'Belum ada data alokasi petugas pada triwulan ini. Klik "Tambah Alokasi Baru" atau upload melalui Excel/CSV.'
+                  : 'Tidak ada data alokasi yang cocok dengan kata kunci pencarian Anda.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-sky-50/70 dark:bg-[#08101A] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                      <th className="py-3 px-4 text-center">NKS</th>
+                      <th className="py-3 px-4">Kecamatan / Desa</th>
+                      <th className="py-3 px-4">Nama SLS</th>
+                      <th className="py-3 px-4">PML</th>
+                      <th className="py-3 px-4">PCL</th>
+                      <th className="py-3 px-4 text-center">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredAllocations.map((a) => (
+                      <tr
+                        key={a.id}
+                        className="hover:bg-sky-50/35 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-2.5 px-4 text-center">
+                          <span className="font-data font-bold text-slate-900 dark:text-white">
+                            {a.nks}
+                          </span>
+                          {a.kodeWilayah && (
+                            <div className="font-data text-[10.5px] text-slate-400">
+                              Wil: {a.kodeWilayah}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-800 dark:text-slate-100">
+                            {a.kecamatan || '-'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {a.desa || '-'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300">
+                          {a.pplCode || <span className="text-slate-400">-</span>}
+                          {a.pmlCode && (
+                            <div className="text-[10.5px] text-slate-400">{a.pmlCode}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                          {a.pmlName || '-'}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-violet-200 dark:border-violet-800/80 bg-violet-50 dark:bg-violet-950/50 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                            {a.pplName || '-'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={!selectedQuarter}
+                              onClick={() => openEditAllocationForm(a)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:bg-[#0284C7] hover:text-white hover:border-[#0284C7] disabled:opacity-45 text-[#0369A1] dark:text-sky-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!selectedQuarter}
+                              onClick={() => void handleDeleteAllocationItem(a)}
+                              title="Hapus alokasi NKS"
+                              className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </div>
       )}
 

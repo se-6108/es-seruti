@@ -66,3 +66,100 @@
 .swal2-actions.verity-swal-actions {
   gap: 0.625rem !important;
 }
+
+/* Es Serut-I animated loading screen (GPU compositor-only properties) */
+@keyframes es-bowl-bob {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-7px) rotate(2deg);
+  }
+}
+
+@keyframes es-flake-drift-a {
+  0% {
+    transform: translate(0px, 6px) scale(0.75) rotate(0deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  75% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-10px, -22px) scale(1.05) rotate(70deg);
+    opacity: 0;
+  }
+}
+
+@keyframes es-flake-drift-b {
+  0% {
+    transform: translate(0px, 8px) scale(0.7) rotate(0deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  75% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(12px, -24px) scale(1.05) rotate(-65deg);
+    opacity: 0;
+  }
+}
+
+@keyframes es-orbit-ring {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes es-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.es-animate-bowl {
+  animation: es-bowl-bob 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.es-animate-flake-a {
+  animation: es-flake-drift-a 2.4s ease-in-out infinite;
+}
+
+.es-animate-flake-b {
+  animation: es-flake-drift-b 2.7s ease-in-out 0.65s infinite;
+}
+
+.es-animate-flake-c {
+  animation: es-flake-drift-a 2.9s ease-in-out 1.25s infinite;
+}
+
+.es-animate-ring {
+  animation: es-orbit-ring 7s linear infinite;
+}
+
+.es-animate-progress {
+  animation: es-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .es-animate-bowl,
+  .es-animate-flake-a,
+  .es-animate-flake-b,
+  .es-animate-flake-c,
+  .es-animate-ring,
+  .es-animate-progress {
+    animation: none !important;
+  }
+}

@@ -186,7 +186,6 @@ export function OverviewTab({
       .slice(0, 10);
   }, [anomalies]);
 
-  const maxOfficerTotal = Math.max(1, ...officerRows.slice(0, 8).map((o) => o.total));
   const maxCodeTotal = Math.max(1, ...anomalyCodeBreakdown.map((c) => c.total));
 
   if (loading) {
@@ -402,10 +401,10 @@ export function OverviewTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Grafik Batang Progres Petugas
+                Grafik Batang Progres Petugas (100%)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Persentase capaian di atas batang & kuantitas di dalam segmen
+                Proporsi 100% tiap petugas · persentase capaian di atas & jumlah kasus di dalam segmen
               </p>
             </div>
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
@@ -437,7 +436,6 @@ export function OverviewTab({
           <div className="pt-2 pb-1 px-1">
             <div className="h-56 flex items-end justify-around gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2">
               {officerRows.slice(0, 8).map((row) => {
-                const totalHeightPct = Math.max(22, Math.round((row.total / maxOfficerTotal) * 100));
                 const fixedShare = row.total > 0 ? (row.diperbaiki / row.total) * 100 : 0;
                 const keptShare = row.total > 0 ? (row.dibiarkan / row.total) * 100 : 0;
                 const pendingShare = row.total > 0 ? (row.belum / row.total) * 100 : 0;
@@ -451,16 +449,13 @@ export function OverviewTab({
                         officerGroupBy === 'pml' ? { pml: row.name } : { pcl: row.name }
                       )
                     }
-                    title={`${row.name} · Diperbaiki: ${row.diperbaiki} · Dibiarkan: ${row.dibiarkan} · Belum Dikerjakan: ${row.belum} (Capaian ${row.pct.toFixed(1)}%)`}
+                    title={`${row.name} (Total: ${row.total}) · Diperbaiki: ${row.diperbaiki} · Dibiarkan: ${row.dibiarkan} · Belum Dikerjakan: ${row.belum} (Capaian ${row.pct.toFixed(1)}%)`}
                     className="flex-1 max-w-[72px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
                   >
-                    <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300">
+                    <span className="font-data text-[11px] font-bold text-[#0369A1] dark:text-cyan-300 shrink-0">
                       {row.pct.toFixed(0)}%
                     </span>
-                    <div
-                      className="w-full max-w-[44px] rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity"
-                      style={{ height: `${totalHeightPct}%` }}
-                    >
+                    <div className="w-full max-w-[44px] flex-1 rounded-t-lg overflow-hidden flex flex-col-reverse bg-slate-100 dark:bg-slate-800 group-hover:opacity-90 transition-opacity">
                       {fixedShare > 0 && (
                         <div
                           className="w-full bg-emerald-500 dark:bg-emerald-500 flex items-center justify-center overflow-hidden"
