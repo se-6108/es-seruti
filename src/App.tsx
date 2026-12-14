@@ -76,6 +76,7 @@ export default function App() {
   const [allocations, setAllocations] = useState<OfficerAllocation[]>([]);
   const [guides, setGuides] = useState<AnomalyGuide[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [hasLoadedWorkspace, setHasLoadedWorkspace] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
   const [loadedVersion, setLoadedVersion] = useState<number | null>(null);
@@ -83,7 +84,14 @@ export default function App() {
     useState<QuarterPeriod | null>(null);
   const promptedVersionRef = useRef<number | null>(null);
   const appliedPmlAutoFilterUidRef = useRef<string | null>(null);
+  const syncedUserIdRef = useRef<string | null>(null);
+  const syncingUserIdRef = useRef<string | null>(null);
+  const loadedWorkspaceUidRef = useRef<string | null>(null);
   const accountRef = useRef<HTMLDivElement | null>(null);
+
+  const authUserId = authUser?.id ?? null;
+  const userProfileUid = userProfile?.uid ?? null;
+  const initialLoading = loadingData && !hasLoadedWorkspace;
 
   const selectedQuarter = useMemo(() => {
     const found = quarters.find((q) => q.id === selectedQuarterId) || null;
@@ -141,10 +149,28 @@ export default function App() {
 
     let cancelled = false;
 
-    const syncSessionUser = async (user: SupabaseUser | null) => {
+    const syncSessionUser = async (user: SupabaseUser | null, event?: string) => {
       if (cancelled) return;
-      setAuthUser(user);
+
+      // On browser tab switch (visibilitychange), Supabase JS re-checks the session and
+      // emits TOKEN_REFRESHED / SIGNED_IN with a new user object reference for the same user.
+      // Ignore UI/profile reloads for the already-verified user so tables, filters, scroll
+      // position, and open inspection modals stay completely intact with zero delay.
+      if (
+        user &&
+        syncedUserIdRef.current === user.id &&
+        (event === 'TOKEN_REFRESHED' ||
+          event === 'SIGNED_IN' ||
+          event === 'INITIAL_SESSION')
+      ) {
+        return;
+      }
+
       if (!user) {
+        syncedUserIdRef.current = null;
+        syncingUserIdRef.current = null;
+        loadedWorkspaceUidRef.current = null;
+        setAuthUser(null);
         setUserProfile(null);
         setUnregisteredEmail(null);
         setQuarters([]);
@@ -154,20 +180,31 @@ export default function App() {
         setSelectedQuarterId('');
         setLoadedVersion(null);
         setServerQuarterMeta(null);
+        setHasLoadedWorkspace(false);
         setActiveTab('overview');
         appliedPmlAutoFilterUidRef.current = null;
         setAuthReady(true);
         return;
       }
 
+      // Prevent duplicate back-to-back profile sync (e.g. getSession + INITIAL_SESSION)
+      if (syncingUserIdRef.current === user.id) {
+        return;
+      }
+      syncingUserIdRef.current = user.id;
+
+      setAuthUser((prev) => (prev?.id === user.id ? prev : user));
+
       try {
         const profile = await ensureUserProfile(user);
         if (cancelled) return;
+        syncedUserIdRef.current = user.id;
         setUserProfile(profile);
         setUnregisteredEmail(null);
         setAuthError(null);
       } catch (err) {
         if (cancelled) return;
+        syncedUserIdRef.current = null;
         setUserProfile(null);
         if (err instanceof UnregisteredEmailError) {
           setUnregisteredEmail(err.email);
@@ -181,16 +218,19 @@ export default function App() {
           );
         }
       } finally {
+        if (syncingUserIdRef.current === user.id) {
+          syncingUserIdRef.current = null;
+        }
         if (!cancelled) setAuthReady(true);
       }
     };
 
     void supabase.auth.getSession().then(({ data }) => {
-      void syncSessionUser(data.session?.user ?? null);
+      void syncSessionUser(data.session?.user ?? null, 'INITIAL_SESSION');
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      void syncSessionUser(session?.user ?? null);
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      void syncSessionUser(session?.user ?? null, event);
     });
 
     return () => {
@@ -220,7 +260,7 @@ export default function App() {
 
   const loadWorkspace = useCallback(
     async (preferredQuarterId?: string) => {
-      if (!authUser || !userProfile) return;
+      if (!authUserId || !userProfileUid) return;
       setLoadingData(true);
       try {
         const quarterList = await fetchQuarters();
@@ -241,6 +281,7 @@ export default function App() {
           setAnomalies([]);
           setAllocations([]);
           setGuides([]);
+          setHasLoadedWorkspace(true);
           return;
         }
 
@@ -254,6 +295,7 @@ export default function App() {
         setLoadedVersion(targetQuarter.dataVersion);
         promptedVersionRef.current = targetQuarter.dataVersion;
         setLastSyncedAt(new Date());
+        setHasLoadedWorkspace(true);
       } catch (err) {
         await veritySwal({
           icon: 'error',
@@ -264,17 +306,18 @@ export default function App() {
         setLoadingData(false);
       }
     },
-    [authUser, userProfile]
+    [authUserId, userProfileUid]
   );
 
   useEffect(() => {
-    if (authReady && authUser && userProfile) {
-      void loadWorkspace();
-    }
-  }, [authReady, authUser, userProfile?.uid, loadWorkspace]);
+    if (!authReady || !authUserId || !userProfileUid) return;
+    if (loadedWorkspaceUidRef.current === userProfileUid) return;
+    loadedWorkspaceUidRef.current = userProfileUid;
+    void loadWorkspace();
+  }, [authReady, authUserId, userProfileUid, loadWorkspace]);
 
   useEffect(() => {
-    if (!authReady || !authUser || !userProfile || !selectedQuarterId) return;
+    if (!authReady || !authUserId || !userProfileUid || !selectedQuarterId) return;
     const unsub = subscribeQuarterSentinel(selectedQuarterId, (liveMeta) => {
       if (!liveMeta) return;
       setServerQuarterMeta(liveMeta);
@@ -283,7 +326,7 @@ export default function App() {
       );
     });
     return unsub;
-  }, [authReady, authUser, userProfile, selectedQuarterId]);
+  }, [authReady, authUserId, userProfileUid, selectedQuarterId]);
 
   useEffect(() => {
     if (!hasAdminUpdate || !selectedQuarter) return;
@@ -865,7 +908,7 @@ export default function App() {
             anomalies={anomalies}
             allocations={allocations}
             guides={effectiveGuides}
-            loading={loadingData}
+            loading={initialLoading}
             isAdmin={isAdmin}
             onJumpToWorkbench={handleJumpToWorkbench}
             onGoToAdmin={() => setActiveTab('admin')}
@@ -878,7 +921,7 @@ export default function App() {
             anomalies={anomalies}
             guides={effectiveGuides}
             userProfile={userProfile}
-            loading={loadingData}
+            loading={initialLoading}
             hasAdminUpdate={hasAdminUpdate}
             onReloadNow={() => loadWorkspace(selectedQuarterId || undefined)}
             onRecordUpdated={handleRecordUpdated}
