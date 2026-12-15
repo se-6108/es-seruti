@@ -109,6 +109,25 @@ export interface QuarterSnapshot {
   createdAt: IsoTimestamp | null;
 }
 
+export interface SqlScript {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  sqlContent: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: IsoTimestamp | null;
+  updatedAt?: IsoTimestamp | null;
+}
+
+export interface SqlScriptInput {
+  title: string;
+  category: string;
+  description: string;
+  sqlContent: string;
+}
+
 /**
  * Payload validation bounds synchronized with PostgreSQL CHECK constraints & RLS in supabase/schema.sql.
  */
@@ -133,6 +152,10 @@ export const FIELD_LIMITS = {
   ADMIN_ACTION_MAX: 200,
   CODE_MAX: 40,
   LABEL_MAX: 80,
+  SQL_TITLE_MAX: 120,
+  SQL_CATEGORY_MAX: 60,
+  SQL_DESC_MAX: 400,
+  SQL_CONTENT_MAX: 50000,
 } as const;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'fayadh.latsar91@gmail.com';

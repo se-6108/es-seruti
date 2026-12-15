@@ -123,6 +123,22 @@ CREATE TABLE IF NOT EXISTS public.quarter_snapshots (
 CREATE INDEX IF NOT EXISTS idx_snapshots_quarter_created
   ON public.quarter_snapshots(quarter_id, created_at DESC);
 
+-- Admin SQL script vault for saving & copying Web Entri SERUTI data pull queries
+CREATE TABLE IF NOT EXISTS public.sql_scripts (
+  id TEXT PRIMARY KEY CHECK (length(id) <= 128),
+  title TEXT NOT NULL CHECK (length(trim(title)) >= 1 AND length(title) <= 120),
+  category TEXT NOT NULL DEFAULT 'Tarik Anomali' CHECK (length(category) <= 60),
+  description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 400),
+  sql_content TEXT NOT NULL DEFAULT '' CHECK (length(sql_content) <= 50000),
+  created_by TEXT NOT NULL DEFAULT '' CHECK (length(created_by) <= 120),
+  updated_by TEXT NOT NULL DEFAULT '' CHECK (length(updated_by) <= 120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sql_scripts_updated
+  ON public.sql_scripts(updated_at DESC);
+
 -- Lightweight table touched ONLY via ping_keepalive() RPC to prevent 7-day auto-pause
 CREATE TABLE IF NOT EXISTS public.app_heartbeat (
   id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -298,6 +314,7 @@ ALTER TABLE public.allocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anomaly_guides ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anomalies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quarter_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sql_scripts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_heartbeat ENABLE ROW LEVEL SECURITY;
 
 -- allowed_emails: Admin sees & manages all; any signed-in user may check ONLY their own email row
@@ -421,6 +438,13 @@ CREATE POLICY anomalies_update_admin_or_pml ON public.anomalies
 -- quarter_snapshots: Admin ONLY (rollback & version history)
 DROP POLICY IF EXISTS snapshots_admin_all ON public.quarter_snapshots;
 CREATE POLICY snapshots_admin_all ON public.quarter_snapshots
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- sql_scripts: Admin ONLY (SQL data-pull script vault)
+DROP POLICY IF EXISTS sql_scripts_admin_all ON public.sql_scripts;
+CREATE POLICY sql_scripts_admin_all ON public.sql_scripts
   FOR ALL TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());

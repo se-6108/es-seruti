@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  Code2,
   Database,
   Download,
   FileSpreadsheet,
@@ -76,6 +77,7 @@ import {
   type UserRole,
 } from '../types/seruti';
 import { RoundedSelect } from './RoundedSelect';
+import { SqlScriptsPanel } from './SqlScriptsPanel';
 
 interface AdminTabProps {
   userProfile: UserProfile;
@@ -88,7 +90,13 @@ interface AdminTabProps {
   onRefreshAll: (selectQuarterId?: string) => Promise<void>;
 }
 
-type AdminSection = 'upload' | 'allocations' | 'guides' | 'quarters' | 'users';
+type AdminSection =
+  | 'upload'
+  | 'allocations'
+  | 'guides'
+  | 'sql_scripts'
+  | 'quarters'
+  | 'users';
 type DataUploadKind = Exclude<UploadKind, 'emails'>;
 
 export function AdminTab({
@@ -1092,6 +1100,7 @@ export function AdminTab({
               ['upload', 'Upload & Template', Upload],
               ['allocations', `Alokasi Petugas (${allocations.length})`, MapPin],
               ['guides', `Kamus Anomali (${effectiveGuides.length})`, BookOpen],
+              ['sql_scripts', 'Skrip SQL', Code2],
               ['quarters', 'Kelola Triwulan I–IV', Calendar],
               ['users', 'Registrasi Email & Peran', Users],
             ] as const
@@ -2963,6 +2972,11 @@ export function AdminTab({
             )}
           </section>
         </div>
+      )}
+
+      {/* SECTION 6: ADMIN SQL SCRIPT VAULT (Atom-Style Code Window + Supabase CRUD) */}
+      {section === 'sql_scripts' && (
+        <SqlScriptsPanel userProfile={userProfile} />
       )}
     </div>
   );

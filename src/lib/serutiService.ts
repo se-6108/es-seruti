@@ -32,6 +32,8 @@ import {
   type QuarterCode,
   type QuarterPeriod,
   type QuarterSnapshot,
+  type SqlScript,
+  type SqlScriptInput,
   type UserProfile,
   type UserRole,
 } from '../types/seruti';
@@ -1742,4 +1744,178 @@ export async function uploadAnomaliesBatch(params: {
     dibiarkanMatchedCount: 0,
     dibiarkanMismatchCount: 0,
   };
+}
+
+// ============================================================================
+// ADMIN SQL SCRIPT VAULT (Supabase public.sql_scripts — Admin-only RLS)
+// ============================================================================
+
+export class SqlScriptsTableMissingError extends Error {
+  constructor() {
+    super('Tabel public.sql_scripts belum dibuat di Supabase.');
+    this.name = 'SqlScriptsTableMissingError';
+  }
+}
+
+export const SQL_SCRIPTS_MIGRATION_SQL = `-- Jalankan satu kali di Supabase Dashboard -> SQL Editor
+CREATE TABLE IF NOT EXISTS public.sql_scripts (
+  id TEXT PRIMARY KEY CHECK (length(id) <= 128),
+  title TEXT NOT NULL CHECK (length(trim(title)) >= 1 AND length(title) <= 120),
+  category TEXT NOT NULL DEFAULT 'Tarik Anomali' CHECK (length(category) <= 60),
+  description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 400),
+  sql_content TEXT NOT NULL DEFAULT '' CHECK (length(sql_content) <= 50000),
+  created_by TEXT NOT NULL DEFAULT '' CHECK (length(created_by) <= 120),
+  updated_by TEXT NOT NULL DEFAULT '' CHECK (length(updated_by) <= 120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sql_scripts_updated
+  ON public.sql_scripts(updated_at DESC);
+
+ALTER TABLE public.sql_scripts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS sql_scripts_admin_all ON public.sql_scripts;
+CREATE POLICY sql_scripts_admin_all ON public.sql_scripts
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());`;
+
+function isSqlScriptsTableMissing(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message || '').toLowerCase() : '';
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    (msg.includes('sql_scripts') &&
+      (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find')))
+  );
+}
+
+function mapSqlScript(row: Record<string, unknown>): SqlScript {
+  return {
+    id: String(row.id || ''),
+    title: String(row.title || ''),
+    category: String(row.category || 'Tarik Anomali'),
+    description: String(row.description || ''),
+    sqlContent: String(row.sql_content || ''),
+    createdBy: String(row.created_by || ''),
+    updatedBy: String(row.updated_by || ''),
+    createdAt: row.created_at ? String(row.created_at) : null,
+    updatedAt: row.updated_at ? String(row.updated_at) : null,
+  };
+}
+
+export async function fetchSqlScripts(): Promise<SqlScript[]> {
+  const { data, error } = await supabase
+    .from('sql_scripts')
+    .select('*')
+    .order('updated_at', { ascending: false });
+
+  if (error) {
+    if (isSqlScriptsTableMissing(error)) {
+      throw new SqlScriptsTableMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal memuat daftar skrip SQL.'));
+  }
+
+  return (data || []).map((row) => mapSqlScript(row as Record<string, unknown>));
+}
+
+export async function createSqlScript(
+  input: SqlScriptInput,
+  actorName: string
+): Promise<SqlScript> {
+  const title = sanitizeStr(input.title, FIELD_LIMITS.SQL_TITLE_MAX);
+  if (!title) {
+    throw new Error('Nama skrip SQL tidak boleh kosong.');
+  }
+  const category =
+    sanitizeStr(input.category, FIELD_LIMITS.SQL_CATEGORY_MAX) || 'Tarik Anomali';
+  const description = sanitizeStr(input.description, FIELD_LIMITS.SQL_DESC_MAX);
+  const sqlContent = String(input.sqlContent ?? '').slice(0, FIELD_LIMITS.SQL_CONTENT_MAX);
+  const actor = sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX);
+  const nowIso = new Date().toISOString();
+  const id = toSafeDocId(
+    `sql_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    'sql'
+  );
+
+  const payload = {
+    id,
+    title,
+    category,
+    description,
+    sql_content: sqlContent,
+    created_by: actor,
+    updated_by: actor,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const { data, error } = await supabase
+    .from('sql_scripts')
+    .insert(payload)
+    .select('*')
+    .single();
+
+  if (error) {
+    if (isSqlScriptsTableMissing(error)) {
+      throw new SqlScriptsTableMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal menyimpan skrip SQL baru.'));
+  }
+
+  return mapSqlScript((data || payload) as Record<string, unknown>);
+}
+
+export async function updateSqlScript(
+  id: string,
+  input: SqlScriptInput,
+  actorName: string
+): Promise<SqlScript> {
+  const title = sanitizeStr(input.title, FIELD_LIMITS.SQL_TITLE_MAX);
+  if (!title) {
+    throw new Error('Nama skrip SQL tidak boleh kosong.');
+  }
+  const category =
+    sanitizeStr(input.category, FIELD_LIMITS.SQL_CATEGORY_MAX) || 'Tarik Anomali';
+  const description = sanitizeStr(input.description, FIELD_LIMITS.SQL_DESC_MAX);
+  const sqlContent = String(input.sqlContent ?? '').slice(0, FIELD_LIMITS.SQL_CONTENT_MAX);
+  const actor = sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX);
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('sql_scripts')
+    .update({
+      title,
+      category,
+      description,
+      sql_content: sqlContent,
+      updated_by: actor,
+      updated_at: nowIso,
+    })
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error) {
+    if (isSqlScriptsTableMissing(error)) {
+      throw new SqlScriptsTableMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal memperbarui skrip SQL.'));
+  }
+
+  return mapSqlScript(data as Record<string, unknown>);
+}
+
+export async function deleteSqlScript(id: string): Promise<void> {
+  const { error } = await supabase.from('sql_scripts').delete().eq('id', id);
+  if (error) {
+    if (isSqlScriptsTableMissing(error)) {
+      throw new SqlScriptsTableMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal menghapus skrip SQL.'));
+  }
 }
