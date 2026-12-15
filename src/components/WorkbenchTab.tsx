@@ -1706,6 +1706,17 @@ export function WorkbenchTab({
                         </p>
                       </div>
 
+                      {activeRecord.status === 'diperbaiki' && activeRecord.confirmationNote && (
+                        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 space-y-1">
+                          <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                            Riwayat Koreksi Status
+                          </span>
+                          <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                            {activeRecord.confirmationNote}
+                          </p>
+                        </div>
+                      )}
+
                       {activeRecord.status === 'dibiarkan' && activeRecord.confirmationNote && (
                         <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-[#EFF9FF] dark:bg-[#0C1D2E] p-3.5 space-y-2">
                           <div className="flex items-center justify-between gap-2">

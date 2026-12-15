@@ -1720,12 +1720,25 @@ function normalizeRutaLooseKey(nks: string, noRuta: string, anomalyCode: string)
   return `${cleanNks}|${cleanRuta}|${cleanCode}`;
 }
 
+function buildAutoCorrectedConfirmationNote(existingNote: string, actorName: string): string {
+  const tag = `[Auto-koreksi sistem: anomali sudah tidak ditemukan di tarikan terbaru Web SERUTI (${actorName}) — status dikoreksi dari Dibiarkan ke Diperbaiki]`;
+  const trimmed = String(existingNote || '').trim();
+  if (!trimmed) {
+    return sanitizeMultiline(tag, FIELD_LIMITS.NOTE_MAX);
+  }
+  if (trimmed.includes('Auto-koreksi sistem: anomali sudah tidak ditemukan')) {
+    return sanitizeMultiline(trimmed, FIELD_LIMITS.NOTE_MAX);
+  }
+  return sanitizeMultiline(`${trimmed} | ${tag}`, FIELD_LIMITS.NOTE_MAX);
+}
+
 export async function uploadAnomaliesBatch(params: {
   quarter: QuarterPeriod;
   rows: ParsedAnomalyRow[];
   mode: AnomalyUploadMode;
   existingAnomalies: AnomalyRecord[];
   actorName: string;
+  autoCorrectDibiarkanIds?: string[];
   onProgress?: (pct: number) => void;
 }): Promise<{
   inserted: number;
@@ -1733,9 +1746,19 @@ export async function uploadAnomaliesBatch(params: {
   unmatchedCount: number;
   dibiarkanMatchedCount: number;
   dibiarkanMismatchCount: number;
+  autoCorrectedToDiperbaikiCount: number;
 }> {
-  const { quarter, rows, mode, existingAnomalies, actorName, onProgress } = params;
+  const {
+    quarter,
+    rows,
+    mode,
+    existingAnomalies,
+    actorName,
+    autoCorrectDibiarkanIds,
+    onProgress,
+  } = params;
   const nowIso = new Date().toISOString();
+  const autoCorrectIdSet = new Set(autoCorrectDibiarkanIds || []);
 
   // Always auto-snapshot current quarter state BEFORE mutating (keeps latest 5 versions)
   if (existingAnomalies.length > 0) {
@@ -1802,12 +1825,39 @@ export async function uploadAnomaliesBatch(params: {
       );
     }
 
+    // Auto-correct Dibiarkan records that are no longer present in the latest Web SERUTI pull -> Diperbaiki
+    const autoCorrectedIds = new Set<string>();
+    for (const orig of existingAnomalies) {
+      if (
+        orig.status === 'dibiarkan' &&
+        !updatedNotesById.has(orig.id) &&
+        autoCorrectIdSet.has(orig.id)
+      ) {
+        autoCorrectedIds.add(orig.id);
+        patchRows.push(
+          anomalyToDbRow(
+            {
+              ...orig,
+              status: 'diperbaiki',
+              confirmationNote: buildAutoCorrectedConfirmationNote(
+                orig.confirmationNote,
+                actorName
+              ),
+              confirmedAt: orig.confirmedAt || nowIso,
+            },
+            nowIso
+          )
+        );
+      }
+    }
+
     await upsertChunked('anomalies', patchRows, 'id', onProgress);
 
     let dibiarkanMatchedCount = 0;
     let dibiarkanMismatchCount = 0;
     for (const item of existingAnomalies) {
       if (item.status !== 'dibiarkan') continue;
+      if (autoCorrectedIds.has(item.id)) continue;
       const effectiveNote = updatedNotesById.has(item.id)
         ? updatedNotesById.get(item.id)!
         : item.anomalyDescription;
@@ -1816,12 +1866,17 @@ export async function uploadAnomaliesBatch(params: {
       else dibiarkanMismatchCount += 1;
     }
 
+    const actionSuffix =
+      autoCorrectedIds.size > 0
+        ? `, ${autoCorrectedIds.size} auto-koreksi → Diperbaiki`
+        : '';
+
     const { error: qErr } = await supabase
       .from('quarters')
       .update({
         data_version: quarter.dataVersion + 1,
         last_admin_action: sanitizeStr(
-          `Sync Blok Catatan Web SERUTI (${updatedNotesById.size} baris diperbarui)`,
+          `Sync Blok Catatan Web SERUTI (${updatedNotesById.size} baris diperbarui${actionSuffix})`,
           FIELD_LIMITS.ADMIN_ACTION_MAX
         ),
         last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
@@ -1839,6 +1894,7 @@ export async function uploadAnomaliesBatch(params: {
       unmatchedCount,
       dibiarkanMatchedCount,
       dibiarkanMismatchCount,
+      autoCorrectedToDiperbaikiCount: autoCorrectedIds.size,
     };
   }
 
@@ -1856,17 +1912,22 @@ export async function uploadAnomaliesBatch(params: {
     existingAnomalies.map((a) => [a.recordKey.toLowerCase(), a])
   );
   const dedupedRows = new Map<string, ParsedAnomalyRow>();
+  const uploadedLooseKeys = new Set<string>();
   for (const row of rows) {
     dedupedRows.set(row.recordKey.toLowerCase(), row);
+    uploadedLooseKeys.add(normalizeRutaLooseKey(row.nks, row.noRuta, row.anomalyCode));
   }
 
   let inserted = 0;
   let updated = 0;
+  let autoCorrectedToDiperbaikiCount = 0;
   const upsertRows: Record<string, unknown>[] = [];
+  const matchedExistingIds = new Set<string>();
 
   for (const [keyLower, row] of dedupedRows.entries()) {
     const existing = mode === 'merge' ? existingByKey.get(keyLower) : undefined;
     if (existing) {
+      matchedExistingIds.add(existing.id);
       upsertRows.push(
         anomalyToDbRow(
           {
@@ -1927,10 +1988,42 @@ export async function uploadAnomaliesBatch(params: {
     }
   }
 
+  // In merge mode, auto-correct selected Dibiarkan records that are no longer present in the uploaded pull -> Diperbaiki
+  if (mode === 'merge' && autoCorrectIdSet.size > 0) {
+    for (const orig of existingAnomalies) {
+      if (orig.status !== 'dibiarkan') continue;
+      if (!autoCorrectIdSet.has(orig.id)) continue;
+      if (matchedExistingIds.has(orig.id)) continue;
+      const looseKey = normalizeRutaLooseKey(orig.nks, orig.noRuta, orig.anomalyCode);
+      if (uploadedLooseKeys.has(looseKey)) continue;
+
+      upsertRows.push(
+        anomalyToDbRow(
+          {
+            ...orig,
+            status: 'diperbaiki',
+            confirmationNote: buildAutoCorrectedConfirmationNote(
+              orig.confirmationNote,
+              actorName
+            ),
+            confirmedAt: orig.confirmedAt || nowIso,
+          },
+          nowIso
+        )
+      );
+      autoCorrectedToDiperbaikiCount += 1;
+    }
+  }
+
   await upsertChunked('anomalies', upsertRows, 'id', onProgress);
 
   const finalCount =
     mode === 'replace' ? inserted : existingAnomalies.length + inserted;
+
+  const mergeAutoCorrectSuffix =
+    autoCorrectedToDiperbaikiCount > 0
+      ? `, ${autoCorrectedToDiperbaikiCount} auto-koreksi → Diperbaiki`
+      : '';
 
   const { error: qErr } = await supabase
     .from('quarters')
@@ -1938,7 +2031,7 @@ export async function uploadAnomaliesBatch(params: {
       anomaly_count: finalCount,
       data_version: quarter.dataVersion + 1,
       last_admin_action: sanitizeStr(
-        `Upload Tarikan Anomali (${inserted} baru, ${updated} diperbarui, mode ${
+        `Upload Tarikan Anomali (${inserted} baru, ${updated} diperbarui${mergeAutoCorrectSuffix}, mode ${
           mode === 'replace' ? 'Timpa' : 'Gabung'
         })`,
         FIELD_LIMITS.ADMIN_ACTION_MAX
@@ -1958,6 +2051,7 @@ export async function uploadAnomaliesBatch(params: {
     unmatchedCount: 0,
     dibiarkanMatchedCount: 0,
     dibiarkanMismatchCount: 0,
+    autoCorrectedToDiperbaikiCount,
   };
 }
 

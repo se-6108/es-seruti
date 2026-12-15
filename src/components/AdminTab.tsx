@@ -140,6 +140,8 @@ export function AdminTab({
     useState<ParseResult<ParsedGuideRow> | null>(null);
   const [committing, setCommitting] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
+  const [selectedAutoCorrectIds, setSelectedAutoCorrectIds] = useState<string[]>([]);
+  const [showAutoCorrectList, setShowAutoCorrectList] = useState(true);
 
   // 5-Version Automatic Snapshot History & Rollback
   const [snapshots, setSnapshots] = useState<QuarterSnapshot[]>([]);
@@ -442,6 +444,7 @@ export function AdminTab({
       : guidePreview;
 
   // Cross-check re-uploaded anomaly pull against existing Es Serut-I records (especially "Dibiarkan") via #KODE regex
+  // + detect "Dibiarkan" records that disappeared from the latest Web SERUTI pull (indicated as already fixed / Diperbaiki)
   const reuploadVerificationSummary = useMemo(() => {
     if (!anomalyPreview) return null;
     const toLoose = (nks: string, noRuta: string, code: string) =>
@@ -458,12 +461,16 @@ export function AdminTab({
       existingByLoose.set(lk, arr);
     }
 
+    const uploadedCodesSet = new Set<string>();
     const matchedIds = new Set<string>();
     const dibiarkanMatchedIds = new Set<string>();
     const dibiarkanFormatWrongIds = new Set<string>();
     const dibiarkanEmptyIds = new Set<string>();
 
     for (const row of anomalyPreview.validRows) {
+      const codeNorm = String(row.anomalyCode || '').trim().toUpperCase();
+      if (codeNorm) uploadedCodesSet.add(codeNorm);
+
       const direct = existingByKey.get(row.recordKey.toLowerCase());
       const targets = direct
         ? [direct]
@@ -482,6 +489,27 @@ export function AdminTab({
         }
       }
     }
+
+    const missingDibiarkanCandidates = anomalies
+      .filter((a) => a.status === 'dibiarkan' && !matchedIds.has(a.id))
+      .map((record) => ({
+        record,
+        inUploadedCodeScope: uploadedCodesSet.has(
+          String(record.anomalyCode || '').trim().toUpperCase()
+        ),
+      }))
+      .sort((a, b) => {
+        if (a.inUploadedCodeScope !== b.inUploadedCodeScope) {
+          return a.inUploadedCodeScope ? -1 : 1;
+        }
+        return `${a.record.nks}-${a.record.noRuta}-${a.record.anomalyCode}`.localeCompare(
+          `${b.record.nks}-${b.record.noRuta}-${b.record.anomalyCode}`
+        );
+      });
+
+    const missingDibiarkanInScopeCount = missingDibiarkanCandidates.filter(
+      (c) => c.inUploadedCodeScope
+    ).length;
 
     const totalMatched = anomalyPreview.webNoteMatchedCount ?? 0;
     const totalMissingTag = anomalyPreview.webNoteMissingTagCount ?? 0;
@@ -503,8 +531,38 @@ export function AdminTab({
       dibiarkanFormatWrong,
       dibiarkanEmptyWeb,
       dibiarkanUnmatched,
+      uploadedCodes: Array.from(uploadedCodesSet).sort(),
+      missingDibiarkanCandidates,
+      missingDibiarkanInScopeCount,
     };
   }, [anomalyPreview, anomalies]);
+
+  // Smart default pre-selection for auto-correcting disappeared "Dibiarkan" records:
+  // - Multi-code file (e.g. full SQL pull Q1-Q21): pre-select all disappeared "Dibiarkan" records (even if a code dropped to 0 rows).
+  // - Single-code file (e.g. only Q16.xlsx): pre-select ONLY disappeared "Dibiarkan" records matching that uploaded code.
+  useEffect(() => {
+    if (!reuploadVerificationSummary) {
+      setSelectedAutoCorrectIds([]);
+      return;
+    }
+    const candidates = reuploadVerificationSummary.missingDibiarkanCandidates;
+    if (candidates.length === 0) {
+      setSelectedAutoCorrectIds([]);
+      return;
+    }
+    const isMultiCodePull = reuploadVerificationSummary.uploadedCodes.length >= 2;
+    const defaultIds = candidates
+      .filter((c) => isMultiCodePull || c.inUploadedCodeScope)
+      .map((c) => c.record.id);
+    setSelectedAutoCorrectIds(defaultIds);
+    setShowAutoCorrectList(true);
+  }, [reuploadVerificationSummary]);
+
+  const toggleAutoCorrectId = (id: string) => {
+    setSelectedAutoCorrectIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const handleCommitUpload = async () => {
     if (!selectedQuarter || !activePreview) return;
@@ -520,6 +578,11 @@ export function AdminTab({
     const effectiveBatchMode: 'merge' | 'replace' =
       uploadMode === 'replace' ? 'replace' : 'merge';
 
+    const effectiveAutoCorrectIds =
+      uploadKind === 'anomalies' && uploadMode !== 'replace'
+        ? selectedAutoCorrectIds
+        : [];
+
     const kindLabel =
       uploadKind === 'anomalies'
         ? uploadMode === 'notes_only'
@@ -531,7 +594,7 @@ export function AdminTab({
 
     const modeDesc =
       uploadKind === 'anomalies' && uploadMode === 'notes_only'
-        ? 'HANYA PERBARUI BLOK CATATAN WEB SERUTI (hanya menimpa kolom catatan Web SERUTI pada anomali yang sudah ada untuk crosscheck hashtag #KODE — status Diperbaiki/Dibiarkan, catatan PML, dan alokasi TIDAK diubah)'
+        ? 'HANYA PERBARUI BLOK CATATAN WEB SERUTI (memperbarui kolom catatan Web SERUTI untuk crosscheck #KODE tanpa mengubah catatan PML atau alokasi)'
         : uploadMode === 'replace'
         ? 'TIMPA (menghapus seluruh data lama di triwulan ini lalu menggantinya)'
         : 'GABUNG / MERGE (menambah baris baru & memperbarui data yang ada tanpa menghapus konfirmasi petugas)';
@@ -550,12 +613,21 @@ export function AdminTab({
             : ''
         }</p>
         <p><strong>Mode:</strong> ${escapeHtml(modeDesc)}</p>
+        ${
+          effectiveAutoCorrectIds.length > 0
+            ? `<div class="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 p-2.5 text-sky-900 dark:text-sky-200">
+                <strong>Auto-Koreksi Status Salah Pilih:</strong> <strong>${effectiveAutoCorrectIds.length}</strong> ruta berstatus <strong>Dibiarkan</strong> yang sudah tidak muncul di tarikan terbaru akan dikoreksi otomatis menjadi <strong>Diperbaiki</strong>.
+              </div>`
+            : ''
+        }
         <p class="opacity-75">Setelah selesai, versi data naik ke <strong>v${selectedQuarter.dataVersion + 1}</strong> dan seluruh perangkat petugas akan diminta memuat ulang data agar tetap sinkron.</p>
       </div>`,
       showCancelButton: true,
       confirmButtonText:
         uploadKind === 'anomalies' && uploadMode === 'notes_only'
-          ? 'Ya, Sync Blok Catatan Saja'
+          ? effectiveAutoCorrectIds.length > 0
+            ? `Ya, Sync & Koreksi ${effectiveAutoCorrectIds.length} Status`
+            : 'Ya, Sync Blok Catatan Saja'
           : 'Ya, Simpan ke Cloud',
       cancelButtonText: 'Batal',
     });
@@ -572,6 +644,7 @@ export function AdminTab({
           mode: uploadMode,
           existingAnomalies: anomalies,
           actorName,
+          autoCorrectDibiarkanIds: effectiveAutoCorrectIds,
           onProgress: setProgressPct,
         });
         clearPreviews();
@@ -581,13 +654,21 @@ export function AdminTab({
             icon: 'success',
             title: 'Blok Catatan Web SERUTI Berhasil Disinkronkan',
             html: `<div class="text-left text-xs leading-relaxed space-y-2">
-              <p><strong>${res.updated}</strong> anomali eksisting berhasil diperbarui kolom <strong>Blok Catatan Web SERUTI</strong>-nya (status & catatan PML tetap aman)${
+              <p><strong>${res.updated}</strong> anomali eksisting berhasil diperbarui kolom <strong>Blok Catatan Web SERUTI</strong>-nya${
                 res.unmatchedCount > 0
                   ? `. ${res.unmatchedCount} baris tidak ditemukan pada data eksisting sehingga dilewati.`
                   : '.'
               }</p>
+              ${
+                res.autoCorrectedToDiperbaikiCount > 0
+                  ? `<div class="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 p-2.5 text-sky-900 dark:text-sky-200">
+                      <p class="font-semibold">Auto-Koreksi Salah Pilih Status:</p>
+                      <p>• <strong>${res.autoCorrectedToDiperbaikiCount}</strong> ruta berstatus <strong>Dibiarkan</strong> yang sudah tidak ada di tarikan terbaru otomatis diubah menjadi <strong>Diperbaiki ✓</strong></p>
+                    </div>`
+                  : ''
+              }
               <div class="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
-                <p class="font-semibold">Hasil Crosscheck Status Dibiarkan:</p>
+                <p class="font-semibold">Hasil Crosscheck Status Dibiarkan (Tersisa):</p>
                 <p class="text-emerald-700 dark:text-emerald-400">• <strong>${res.dibiarkanMatchedCount}</strong> Dibiarkan · Catatan Sesuai (#KODE ditemukan ✓)</p>
                 <p class="text-rose-600 dark:text-rose-400">• <strong>${res.dibiarkanMismatchCount}</strong> Dibiarkan · Format Catatan Tidak Sesuai / Belum Ada di Web SERUTI</p>
               </div>
@@ -598,7 +679,16 @@ export function AdminTab({
           await veritySwal({
             icon: 'success',
             title: 'Tarikan Anomali Berhasil Diunggah',
-            text: `${res.inserted} baris baru ditambahkan dan ${res.updated} baris diperbarui pada ${selectedQuarter.label}. Versi data naik ke v${selectedQuarter.dataVersion + 1}.`,
+            html: `<div class="text-left text-xs leading-relaxed space-y-2">
+              <p><strong>${res.inserted}</strong> baris baru ditambahkan dan <strong>${res.updated}</strong> baris diperbarui pada ${escapeHtml(selectedQuarter.label)}. Versi data naik ke <strong>v${selectedQuarter.dataVersion + 1}</strong>.</p>
+              ${
+                res.autoCorrectedToDiperbaikiCount > 0
+                  ? `<div class="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 p-2.5 text-sky-900 dark:text-sky-200">
+                      • <strong>${res.autoCorrectedToDiperbaikiCount}</strong> ruta berstatus <strong>Dibiarkan</strong> yang sudah hilang dari tarikan terbaru otomatis dikoreksi menjadi <strong>Diperbaiki ✓</strong>
+                    </div>`
+                  : ''
+              }
+            </div>`,
           });
         }
       } else if (uploadKind === 'allocations' && allocPreview) {
@@ -1675,7 +1765,13 @@ export function AdminTab({
                           {committing
                             ? `Mengunggah ${progressPct}%`
                             : uploadKind === 'anomalies' && uploadMode === 'notes_only'
-                            ? `Sync Blok Catatan (${reuploadVerificationSummary?.matchedExistingCount ?? activePreview.validRows.length} Cocok)`
+                            ? selectedAutoCorrectIds.length > 0
+                              ? `Sync Catatan (${reuploadVerificationSummary?.matchedExistingCount ?? 0}) & Koreksi ${selectedAutoCorrectIds.length} Status`
+                              : `Sync Blok Catatan (${reuploadVerificationSummary?.matchedExistingCount ?? activePreview.validRows.length} Cocok)`
+                            : uploadKind === 'anomalies' &&
+                              uploadMode === 'merge' &&
+                              selectedAutoCorrectIds.length > 0
+                            ? `Simpan ${activePreview.validRows.length} Baris & Koreksi ${selectedAutoCorrectIds.length} Status`
                             : `Simpan ${activePreview.validRows.length} Baris Valid`}
                         </button>
                       </div>
@@ -1757,6 +1853,158 @@ export function AdminTab({
                         </div>
                       </div>
                     )}
+
+                    {/* Auto-Correction Panel for "Dibiarkan" records that disappeared from the latest Web SERUTI pull */}
+                    {uploadKind === 'anomalies' &&
+                      uploadMode !== 'replace' &&
+                      reuploadVerificationSummary &&
+                      reuploadVerificationSummary.missingDibiarkanCandidates.length > 0 && (
+                        <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/75 dark:bg-sky-950/30 p-4 space-y-3 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="flex items-start gap-2.5">
+                              <Sparkles className="w-4 h-4 text-[#0284C7] dark:text-sky-400 shrink-0 mt-0.5" />
+                              <div className="space-y-1">
+                                <p className="font-semibold text-slate-900 dark:text-white">
+                                  Deteksi Salah Pilih Status:{' '}
+                                  {reuploadVerificationSummary.missingDibiarkanCandidates.length}{' '}
+                                  Ruta &quot;Dibiarkan&quot; Sudah Tidak Ada di Tarikan Terbaru
+                                </p>
+                                <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                                  Ruta di bawah ini sebelumnya ditandai <strong>Dibiarkan</strong> oleh PML, namun anomalinya sudah tidak muncul lagi pada file tarikan terbaru Web SERUTI — terindikasi PML sebenarnya sudah memperbaikinya tetapi keliru memilih status. Centang baris yang ingin <strong>otomatis dikoreksi ke Diperbaiki</strong> saat disimpan.
+                                </p>
+                                {reuploadVerificationSummary.uploadedCodes.length === 1 &&
+                                  reuploadVerificationSummary.missingDibiarkanCandidates.length >
+                                    reuploadVerificationSummary.missingDibiarkanInScopeCount && (
+                                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                      File upload ini hanya memuat kode{' '}
+                                      <strong>{reuploadVerificationSummary.uploadedCodes[0]}</strong>, sehingga sistem hanya mencentang otomatis kode{' '}
+                                      <strong>{reuploadVerificationSummary.uploadedCodes[0]}</strong> agar kode anomali lain tidak ikut berubah tanpa sengaja.
+                                    </p>
+                                  )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedAutoCorrectIds(
+                                    reuploadVerificationSummary.missingDibiarkanCandidates.map(
+                                      (c) => c.record.id
+                                    )
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-[#0D1826] hover:bg-sky-50 dark:hover:bg-sky-900/40 text-[#0369A1] dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Pilih Semua (
+                                {reuploadVerificationSummary.missingDibiarkanCandidates.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAutoCorrectIds([])}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1826] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                              >
+                                Batal Pilih
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowAutoCorrectList((v) => !v)}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1826] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                              >
+                                {showAutoCorrectList ? 'Sembunyikan' : 'Lihat Daftar'}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">
+                            <span>
+                              Terpilih untuk auto-koreksi ke <strong>Diperbaiki</strong>:{' '}
+                              <strong className="text-[#0284C7] dark:text-sky-300 font-data">
+                                {selectedAutoCorrectIds.length} /{' '}
+                                {reuploadVerificationSummary.missingDibiarkanCandidates.length}
+                              </strong>{' '}
+                              ruta
+                            </span>
+                            <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                              Riwayat catatan PML tetap disimpan &amp; Snapshot otomatis dibuat sebelum simpan
+                            </span>
+                          </div>
+
+                          {showAutoCorrectList && (
+                            <div className="max-h-56 overflow-y-auto rounded-xl border border-sky-200/80 dark:border-sky-800/60 bg-white dark:bg-[#08101A]">
+                              <table className="w-full text-left border-collapse text-[11.5px]">
+                                <thead className="sticky top-0 bg-sky-50/95 dark:bg-[#0D1826] border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                                  <tr>
+                                    <th className="py-2 px-2.5 text-center w-9">Koreksi</th>
+                                    <th className="py-2 px-2.5">NKS / NURT</th>
+                                    <th className="py-2 px-2.5">Nama KRT</th>
+                                    <th className="py-2 px-2.5 text-center">Kode</th>
+                                    <th className="py-2 px-2.5">PML</th>
+                                    <th className="py-2 px-2.5">Catatan PML Sebelumnya</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                                  {reuploadVerificationSummary.missingDibiarkanCandidates.map(
+                                    ({ record, inUploadedCodeScope }) => {
+                                      const checked = selectedAutoCorrectIds.includes(record.id);
+                                      return (
+                                        <tr
+                                          key={record.id}
+                                          onClick={() => toggleAutoCorrectId(record.id)}
+                                          className={`cursor-pointer transition-colors ${
+                                            checked
+                                              ? 'bg-sky-50/60 dark:bg-sky-950/25'
+                                              : 'hover:bg-slate-50 dark:hover:bg-slate-900/40'
+                                          }`}
+                                        >
+                                          <td className="py-2 px-2.5 text-center">
+                                            <input
+                                              type="checkbox"
+                                              checked={checked}
+                                              onChange={() => toggleAutoCorrectId(record.id)}
+                                              onClick={(e) => e.stopPropagation()}
+                                              aria-label={`Auto-koreksi ${record.nks} ${record.noRuta} ${record.anomalyCode}`}
+                                              className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
+                                            />
+                                          </td>
+                                          <td className="py-2 px-2.5 font-data text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                            {record.nks} / {record.noRuta}
+                                          </td>
+                                          <td className="py-2 px-2.5 font-medium text-slate-900 dark:text-white max-w-[160px] truncate">
+                                            {record.namaKrt}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                                            <span className="font-data font-semibold text-[#0284C7] dark:text-sky-400">
+                                              {record.anomalyCode}
+                                            </span>
+                                            {!inUploadedCodeScope && (
+                                              <span
+                                                title="Kode ini memiliki 0 baris pada file upload terbaru"
+                                                className="ml-1 text-[10px] text-amber-600 dark:text-amber-400"
+                                              >
+                                                (0 di file)
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-slate-600 dark:text-slate-300 max-w-[140px] truncate">
+                                            {record.pmlName || '-'}
+                                          </td>
+                                          <td
+                                            className="py-2 px-2.5 font-data text-[11px] text-slate-500 dark:text-slate-400 max-w-[220px] truncate"
+                                            title={record.confirmationNote || '-'}
+                                          >
+                                            {record.confirmationNote || '-'}
+                                          </td>
+                                        </tr>
+                                      );
+                                    }
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                     <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                       <table className="w-full text-left border-collapse text-xs">
