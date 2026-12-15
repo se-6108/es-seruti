@@ -14,9 +14,19 @@ import { AdminTab } from './components/AdminTab';
 import { AuthGate } from './components/AuthGate';
 import { OverviewTab } from './components/OverviewTab';
 import { RoundedSelect } from './components/RoundedSelect';
+import { SessionTimeoutModal } from './components/SessionTimeoutModal';
 import { VerityLogo } from './components/VerityLogo';
 import { WorkbenchTab, type WorkbenchFilterState } from './components/WorkbenchTab';
 import { mergeWithOfficialSerutiGuides } from './data/officialSerutiGuides';
+import {
+  broadcastSessionLogout,
+  clearSessionMeta,
+  evaluateOrInitSession,
+  getSessionExpiredMessage,
+  useSessionTimeout,
+  type LogoutBroadcastReason,
+  type SessionExpirationReason,
+} from './hooks/useSessionTimeout';
 import { useTheme } from './hooks/useTheme';
 import {
   formatSupabaseError,
@@ -65,6 +75,7 @@ export default function App() {
   const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AppTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -193,6 +204,23 @@ export default function App() {
       if (syncingUserIdRef.current === user.id) {
         return;
       }
+
+      // Enforce hybrid session expiration (12h idle / 24h max) before loading workspace data
+      const sessionCheck = evaluateOrInitSession(user);
+      if (sessionCheck.expired) {
+        syncedUserIdRef.current = null;
+        syncingUserIdRef.current = null;
+        loadedWorkspaceUidRef.current = null;
+        clearSessionMeta();
+        broadcastSessionLogout(sessionCheck.reason);
+        setSessionNotice(getSessionExpiredMessage(sessionCheck.reason));
+        setAuthUser(null);
+        setUserProfile(null);
+        setAuthReady(true);
+        void supabase.auth.signOut();
+        return;
+      }
+
       syncingUserIdRef.current = user.id;
 
       setAuthUser((prev) => (prev?.id === user.id ? prev : user));
@@ -204,6 +232,7 @@ export default function App() {
         setUserProfile(profile);
         setUnregisteredEmail(null);
         setAuthError(null);
+        setSessionNotice(null);
       } catch (err) {
         if (cancelled) return;
         syncedUserIdRef.current = null;
@@ -367,6 +396,8 @@ export default function App() {
     if (!isSupabaseConfigured) return;
     setSigningIn(true);
     setAuthError(null);
+    setSessionNotice(null);
+    clearSessionMeta();
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
@@ -387,12 +418,57 @@ export default function App() {
     }
   };
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     setAccountMenuOpen(false);
     setMobileMenuOpen(false);
+    setSessionNotice(null);
+    clearSessionMeta();
+    broadcastSessionLogout('manual');
     await supabase.auth.signOut();
     void showToast('info', 'Anda telah keluar dari Es Serut-I.');
-  };
+  }, []);
+
+  const handleSessionExpired = useCallback(async (reason: SessionExpirationReason) => {
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    setSessionNotice(getSessionExpiredMessage(reason));
+    clearSessionMeta();
+    broadcastSessionLogout(reason);
+    await supabase.auth.signOut();
+    void showToast(
+      'info',
+      reason === 'absolute'
+        ? 'Sesi mencapai batas 24 jam. Silakan masuk kembali.'
+        : 'Sesi berakhir setelah 12 jam tidak aktif. Silakan masuk kembali.'
+    );
+  }, []);
+
+  const handleRemoteLogout = useCallback((reason: LogoutBroadcastReason) => {
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    if (reason === 'idle' || reason === 'absolute') {
+      setSessionNotice(getSessionExpiredMessage(reason));
+    }
+    void supabase.auth.signOut();
+  }, []);
+
+  const {
+    warning: sessionWarning,
+    extendSession,
+    dismissAbsoluteWarning,
+  } = useSessionTimeout({
+    userId: userProfileUid,
+    lastSignInAt: authUser?.last_sign_in_at,
+    onExpire: (reason) => {
+      void handleSessionExpired(reason);
+    },
+    onRemoteLogout: handleRemoteLogout,
+  });
+
+  const handleExtendSession = useCallback(() => {
+    extendSession();
+    void showToast('success', 'Sesi login berhasil diperpanjang 12 jam.');
+  }, [extendSession]);
 
   const handleSwitchQuarter = async (nextQuarterId: string) => {
     if (!nextQuarterId || nextQuarterId === selectedQuarterId) return;
@@ -544,6 +620,7 @@ export default function App() {
         supabaseUnconfigured={!isSupabaseConfigured}
         signingIn={signingIn}
         errorMsg={authError}
+        sessionNotice={sessionNotice}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
@@ -970,6 +1047,13 @@ export default function App() {
           BPS Kabupaten Kapuas Hulu &copy; 2026
         </div>
       </footer>
+
+      <SessionTimeoutModal
+        warning={sessionWarning}
+        onExtend={handleExtendSession}
+        onDismissAbsolute={dismissAbsoluteWarning}
+        onSignOut={handleSignOut}
+      />
     </div>
   );
 }

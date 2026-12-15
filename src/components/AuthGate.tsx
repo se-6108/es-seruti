@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Clock,
   Database,
   LogOut,
   Moon,
@@ -16,6 +17,7 @@ interface AuthGateProps {
   supabaseUnconfigured?: boolean;
   signingIn: boolean;
   errorMsg: string | null;
+  sessionNotice?: string | null;
   theme: ThemeMode;
   onToggleTheme: () => void;
 }
@@ -72,6 +74,7 @@ export function AuthGate({
   supabaseUnconfigured = false,
   signingIn,
   errorMsg,
+  sessionNotice,
   theme,
   onToggleTheme,
 }: AuthGateProps) {
@@ -211,6 +214,13 @@ export function AuthGate({
                   Gunakan akun Google Anda yang sudah didaftarkan Admin untuk mulai memeriksa anomali atau memantau progres.
                 </p>
               </div>
+
+              {sessionNotice && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2.5">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>{sessionNotice}</span>
+                </div>
+              )}
 
               {errorMsg && (
                 <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
