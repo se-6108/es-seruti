@@ -15,11 +15,13 @@ import {
   checkWebSerutiNoteMatch,
   compareAnomaliesByRuta,
   FIELD_LIMITS,
+  formatQuarterDisplayLabel,
   isValidEmailFormat,
   normalizeEmail,
   normalizeNks,
   normalizeNksLoose,
   normalizeRole,
+  QUARTER_BACKUP_RETENTION_DAYS,
   sanitizeMultiline,
   sanitizeStr,
   toSafeDocId,
@@ -90,13 +92,17 @@ function mapUserProfile(row: Record<string, unknown>): UserProfile {
 }
 
 function mapQuarter(row: Record<string, unknown>): QuarterPeriod {
+  const rawLabel = String(row.label || '');
   return {
     id: String(row.id || ''),
     year: Number(row.year || new Date().getFullYear()),
     quarter: (String(row.quarter || 'I') as QuarterCode),
-    label: String(row.label || ''),
+    label: formatQuarterDisplayLabel(rawLabel),
     isActive: Boolean(row.is_active),
     isLocked: Boolean(row.is_locked),
+    isHidden: Boolean(row.is_hidden),
+    deletedAt: row.deleted_at ? String(row.deleted_at) : null,
+    deletedBy: String(row.deleted_by || ''),
     dataVersion: Number(row.data_version || 1),
     lastAdminAction: String(row.last_admin_action || ''),
     lastAdminUpdateBy: String(row.last_admin_update_by || ''),
@@ -506,6 +512,8 @@ export async function fetchQuarters(): Promise<QuarterPeriod[]> {
   return (data || [])
     .map((r) => mapQuarter(r as Record<string, unknown>))
     .sort((a, b) => {
+      // Active quarter ALWAYS sits at the top
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
       if (b.year !== a.year) return b.year - a.year;
       return QUARTER_ORDER[b.quarter] - QUARTER_ORDER[a.quarter];
     });
@@ -543,6 +551,67 @@ export function subscribeQuarterSentinel(
   };
 }
 
+export class QuarterLifecycleColumnsMissingError extends Error {
+  constructor() {
+    super('Kolom hide & backup 30 hari (is_hidden, deleted_at, deleted_by) belum ditambahkan pada tabel public.quarters di Supabase.');
+    this.name = 'QuarterLifecycleColumnsMissingError';
+  }
+}
+
+export const QUARTERS_LIFECYCLE_MIGRATION_SQL = `-- Jalankan satu kali di Supabase Dashboard -> SQL Editor
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
+
+DROP POLICY IF EXISTS quarters_select ON public.quarters;
+CREATE POLICY quarters_select ON public.quarters
+  FOR SELECT TO authenticated
+  USING (
+    public.is_admin()
+    OR (
+      public.is_registered_user()
+      AND NOT coalesce(is_hidden, false)
+      AND deleted_at IS NULL
+    )
+  );
+
+CREATE OR REPLACE FUNCTION public.ping_keepalive()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  now_ts TIMESTAMPTZ := now();
+  purged_count INTEGER := 0;
+BEGIN
+  DELETE FROM public.quarters
+  WHERE deleted_at IS NOT NULL
+    AND deleted_at < (now_ts - INTERVAL '30 days');
+  GET DIAGNOSTICS purged_count = ROW_COUNT;
+
+  INSERT INTO public.app_heartbeat (id, last_ping_at)
+  VALUES (1, now_ts)
+  ON CONFLICT (id) DO UPDATE SET last_ping_at = EXCLUDED.last_ping_at;
+  RETURN jsonb_build_object('ok', true, 'ts', now_ts, 'purged_quarters', purged_count);
+END;
+$$;`;
+
+function isQuarterLifecycleColumnMissing(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message || '').toLowerCase() : '';
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    ((msg.includes('is_hidden') || msg.includes('deleted_at') || msg.includes('deleted_by')) &&
+      (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find')))
+  );
+}
+
 export async function createQuarterPeriod(
   year: number,
   quarter: QuarterCode,
@@ -551,7 +620,7 @@ export async function createQuarterPeriod(
   actorName: string
 ): Promise<QuarterPeriod> {
   const quarterId = `${year}-Q${QUARTER_ORDER[quarter]}`;
-  const label = `Triwulan ${quarter} ${year}`;
+  const label = formatQuarterDisplayLabel(`Triwulan ${quarter} ${year}`);
   const nowIso = new Date().toISOString();
 
   if (setAsActive) {
@@ -618,6 +687,9 @@ export async function createQuarterPeriod(
     label,
     isActive: setAsActive,
     isLocked: false,
+    isHidden: false,
+    deletedAt: null,
+    deletedBy: '',
     dataVersion: 1,
     lastAdminAction: `Membuat periode ${label}`,
     lastAdminUpdateBy: actorName,
@@ -634,6 +706,9 @@ export async function activateQuarterPeriod(
   allQuarters: QuarterPeriod[],
   actorName: string
 ): Promise<void> {
+  if (target.deletedAt) {
+    throw new Error('Pulihkan triwulan dari backup 30 hari terlebih dahulu sebelum mengaktifkannya.');
+  }
   const nowIso = new Date().toISOString();
   const activeOthers = allQuarters
     .filter((q) => q.isActive && q.id !== target.id)
@@ -649,21 +724,34 @@ export async function activateQuarterPeriod(
     }
   }
 
+  const basePayload = {
+    is_active: true,
+    data_version: target.dataVersion + 1,
+    last_admin_action: sanitizeStr(
+      `Mengaktifkan ${target.label} sebagai kegiatan berjalan`,
+      FIELD_LIMITS.ADMIN_ACTION_MAX
+    ),
+    last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
+    updated_at: nowIso,
+  };
+
+  // Automatically unhide when activating so active quarter is always visible in dropdown
   const { error } = await supabase
     .from('quarters')
-    .update({
-      is_active: true,
-      data_version: target.dataVersion + 1,
-      last_admin_action: sanitizeStr(
-        `Mengaktifkan ${target.label} sebagai kegiatan berjalan`,
-        FIELD_LIMITS.ADMIN_ACTION_MAX
-      ),
-      last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
-      updated_at: nowIso,
-    })
+    .update({ ...basePayload, is_hidden: false })
     .eq('id', target.id);
 
   if (error) {
+    if (isQuarterLifecycleColumnMissing(error)) {
+      const { error: fallbackErr } = await supabase
+        .from('quarters')
+        .update(basePayload)
+        .eq('id', target.id);
+      if (fallbackErr) {
+        throw new Error(formatSupabaseError(fallbackErr, 'Gagal mengaktifkan periode triwulan.'));
+      }
+      return;
+    }
     throw new Error(formatSupabaseError(error, 'Gagal mengaktifkan periode triwulan.'));
   }
 }
@@ -692,6 +780,133 @@ export async function toggleQuarterLock(
   if (error) {
     throw new Error(formatSupabaseError(error, 'Gagal mengubah status kunci triwulan.'));
   }
+}
+
+export async function toggleQuarterHidden(
+  quarter: QuarterPeriod,
+  nextHidden: boolean,
+  actorName: string
+): Promise<void> {
+  if (quarter.isActive && nextHidden) {
+    throw new Error('Triwulan aktif tidak boleh disembunyikan. Pindahkan status Aktif ke triwulan lain terlebih dahulu.');
+  }
+  const { error } = await supabase
+    .from('quarters')
+    .update({
+      is_hidden: nextHidden,
+      data_version: quarter.dataVersion + 1,
+      last_admin_action: sanitizeStr(
+        nextHidden
+          ? `Menyembunyikan ${quarter.label} dari dropdown`
+          : `Menampilkan kembali ${quarter.label} di dropdown`,
+        FIELD_LIMITS.ADMIN_ACTION_MAX
+      ),
+      last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', quarter.id);
+
+  if (error) {
+    if (isQuarterLifecycleColumnMissing(error)) {
+      throw new QuarterLifecycleColumnsMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal mengubah visibilitas triwulan.'));
+  }
+}
+
+export async function softDeleteQuarterPeriod(
+  quarter: QuarterPeriod,
+  actorName: string
+): Promise<void> {
+  if (quarter.isActive) {
+    throw new Error('Triwulan aktif tidak boleh dihapus. Pindahkan status Aktif ke triwulan lain terlebih dahulu.');
+  }
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('quarters')
+    .update({
+      is_active: false,
+      is_hidden: true,
+      deleted_at: nowIso,
+      deleted_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
+      data_version: quarter.dataVersion + 1,
+      last_admin_action: sanitizeStr(
+        `Memindahkan ${quarter.label} ke Backup ${QUARTER_BACKUP_RETENTION_DAYS} Hari`,
+        FIELD_LIMITS.ADMIN_ACTION_MAX
+      ),
+      last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
+      updated_at: nowIso,
+    })
+    .eq('id', quarter.id);
+
+  if (error) {
+    if (isQuarterLifecycleColumnMissing(error)) {
+      throw new QuarterLifecycleColumnsMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal memindahkan triwulan ke backup 30 hari.'));
+  }
+}
+
+export async function restoreDeletedQuarterPeriod(
+  quarter: QuarterPeriod,
+  actorName: string
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('quarters')
+    .update({
+      deleted_at: null,
+      deleted_by: '',
+      is_hidden: false,
+      data_version: quarter.dataVersion + 1,
+      last_admin_action: sanitizeStr(
+        `Memulihkan ${quarter.label} dari Backup 30 Hari`,
+        FIELD_LIMITS.ADMIN_ACTION_MAX
+      ),
+      last_admin_update_by: sanitizeStr(actorName, FIELD_LIMITS.NAME_MAX),
+      updated_at: nowIso,
+    })
+    .eq('id', quarter.id);
+
+  if (error) {
+    if (isQuarterLifecycleColumnMissing(error)) {
+      throw new QuarterLifecycleColumnsMissingError();
+    }
+    throw new Error(formatSupabaseError(error, 'Gagal memulihkan triwulan dari backup.'));
+  }
+}
+
+export async function permanentlyDeleteQuarterPeriod(
+  quarter: QuarterPeriod
+): Promise<void> {
+  if (quarter.isActive) {
+    throw new Error('Triwulan aktif tidak boleh dihapus permanen.');
+  }
+  const { error } = await supabase.from('quarters').delete().eq('id', quarter.id);
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Gagal menghapus permanen periode triwulan.'));
+  }
+}
+
+/**
+ * Best-effort cleanup of soft-deleted quarters whose 30-day backup window has expired.
+ */
+export async function purgeExpiredDeletedQuarters(): Promise<number> {
+  const cutoffIso = new Date(
+    Date.now() - QUARTER_BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000
+  ).toISOString();
+  const { data, error } = await supabase
+    .from('quarters')
+    .delete()
+    .not('deleted_at', 'is', null)
+    .lt('deleted_at', cutoffIso)
+    .select('id');
+
+  if (error) {
+    // Ignore cleanly if migration hasn't been run yet or user isn't admin
+    return 0;
+  }
+  return Array.isArray(data) ? data.length : 0;
 }
 
 // ----------------------------------------------------------------------------

@@ -28,11 +28,13 @@ import {
   ensureUserProfile,
   fetchQuarterWorkspaceData,
   fetchQuarters,
+  purgeExpiredDeletedQuarters,
   subscribeQuarterSentinel,
   UnregisteredEmailError,
 } from './lib/serutiService';
 import { escapeHtml, showToast, veritySwal } from './lib/swal';
 import {
+  formatQuarterDisplayLabel,
   getRoleLabel,
   type AnomalyGuide,
   type AnomalyRecord,
@@ -263,15 +265,25 @@ export default function App() {
       if (!authUserId || !userProfileUid) return;
       setLoadingData(true);
       try {
+        // Best-effort auto-purge of soft-deleted quarters older than 30 days
+        void purgeExpiredDeletedQuarters();
+
         const quarterList = await fetchQuarters();
         setQuarters(quarterList);
 
+        const visibleQuarterList = quarterList.filter(
+          (q) => !q.deletedAt && !q.isHidden
+        );
+        const nonDeletedList = quarterList.filter((q) => !q.deletedAt);
+        const selectionPool =
+          visibleQuarterList.length > 0 ? visibleQuarterList : nonDeletedList;
+
         const targetQuarter =
           (preferredQuarterId
-            ? quarterList.find((q) => q.id === preferredQuarterId)
+            ? selectionPool.find((q) => q.id === preferredQuarterId)
             : undefined) ||
-          quarterList.find((q) => q.isActive) ||
-          quarterList[0] ||
+          selectionPool.find((q) => q.isActive) ||
+          selectionPool[0] ||
           null;
 
         if (!targetQuarter) {
@@ -556,10 +568,19 @@ export default function App() {
     .slice(0, 2)
     .toUpperCase();
 
-  const quarterOptions = quarters.map((q) => ({
+  const visibleDropdownQuarters = quarters
+    .filter((q) => !q.deletedAt && !q.isHidden)
+    .sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      if (b.year !== a.year) return b.year - a.year;
+      return b.id.localeCompare(a.id);
+    });
+
+  const quarterOptions = visibleDropdownQuarters.map((q) => ({
     value: q.id,
-    label: q.label,
-    hint: q.isActive ? '· Aktif' : undefined,
+    label: formatQuarterDisplayLabel(q.label),
+    liveDot: q.isActive,
+    liveLabel: q.isActive ? 'Aktif' : undefined,
   }));
 
   const roleBadgeClass =
@@ -593,8 +614,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {quarters.length > 0 && (
-              <div className="hidden sm:block w-44">
+            {quarterOptions.length > 0 && (
+              <div className="hidden sm:block w-56 lg:w-64">
                 <RoundedSelect
                   value={selectedQuarterId}
                   onChange={(val) => void handleSwitchQuarter(val)}
@@ -810,7 +831,7 @@ export default function App() {
                 )}
               </div>
 
-              {quarters.length > 0 && (
+              {quarterOptions.length > 0 && (
                 <div className="space-y-1">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
                     Periode Triwulan

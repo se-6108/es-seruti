@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS public.quarters (
   label TEXT NOT NULL CHECK (length(label) <= 80),
   is_active BOOLEAN NOT NULL DEFAULT false,
   is_locked BOOLEAN NOT NULL DEFAULT false,
+  is_hidden BOOLEAN NOT NULL DEFAULT false,
+  deleted_at TIMESTAMPTZ NULL,
+  deleted_by TEXT NOT NULL DEFAULT '' CHECK (length(deleted_by) <= 120),
   data_version INTEGER NOT NULL DEFAULT 1 CHECK (data_version >= 1),
   last_admin_action TEXT NOT NULL DEFAULT '' CHECK (length(last_admin_action) <= 200),
   last_admin_update_by TEXT NOT NULL DEFAULT '' CHECK (length(last_admin_update_by) <= 120),
@@ -43,6 +46,14 @@ CREATE TABLE IF NOT EXISTS public.quarters (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Idempotent upgrade for existing databases created before hide & 30-day soft-delete backup
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
+ALTER TABLE public.quarters
+  ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.allocations (
   id TEXT PRIMARY KEY CHECK (length(id) <= 128),
@@ -284,6 +295,7 @@ CREATE TRIGGER trg_guard_pml_anomaly_update
   EXECUTE FUNCTION public.guard_pml_anomaly_update();
 
 -- Keep-alive RPC callable via GitHub Actions cron with anon key (zero data exposure)
+-- Also auto-purges soft-deleted quarters older than 30 days.
 CREATE OR REPLACE FUNCTION public.ping_keepalive()
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -292,11 +304,17 @@ SET search_path = public
 AS $$
 DECLARE
   now_ts TIMESTAMPTZ := now();
+  purged_count INTEGER := 0;
 BEGIN
+  DELETE FROM public.quarters
+  WHERE deleted_at IS NOT NULL
+    AND deleted_at < (now_ts - INTERVAL '30 days');
+  GET DIAGNOSTICS purged_count = ROW_COUNT;
+
   INSERT INTO public.app_heartbeat (id, last_ping_at)
   VALUES (1, now_ts)
   ON CONFLICT (id) DO UPDATE SET last_ping_at = EXCLUDED.last_ping_at;
-  RETURN jsonb_build_object('ok', true, 'ts', now_ts);
+  RETURN jsonb_build_object('ok', true, 'ts', now_ts, 'purged_quarters', purged_count);
 END;
 $$;
 
@@ -363,11 +381,18 @@ CREATE POLICY users_update_self ON public.users
     OR (uid = auth.uid() AND email = public.auth_email() AND public.is_registered_user())
   );
 
--- quarters: All registered users read; Admin manages
+-- quarters: Admin reads all (including hidden & 30-day backup); non-admin reads only visible, non-deleted quarters
 DROP POLICY IF EXISTS quarters_select ON public.quarters;
 CREATE POLICY quarters_select ON public.quarters
   FOR SELECT TO authenticated
-  USING (public.is_registered_user());
+  USING (
+    public.is_admin()
+    OR (
+      public.is_registered_user()
+      AND NOT coalesce(is_hidden, false)
+      AND deleted_at IS NULL
+    )
+  );
 
 DROP POLICY IF EXISTS quarters_admin_all ON public.quarters;
 CREATE POLICY quarters_admin_all ON public.quarters

@@ -4,10 +4,15 @@ import {
   BadgeCheck,
   BookOpen,
   Calendar,
+  Check,
   CheckCircle2,
+  Clock,
   Code2,
+  Copy,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   History,
   Lock,
@@ -50,8 +55,14 @@ import {
   fetchAllowedEmails,
   fetchQuarterSnapshots,
   MAX_SNAPSHOTS_PER_QUARTER,
+  permanentlyDeleteQuarterPeriod,
+  QuarterLifecycleColumnsMissingError,
+  QUARTERS_LIFECYCLE_MIGRATION_SQL,
+  restoreDeletedQuarterPeriod,
   restoreQuarterSnapshot,
   seedOfficialGuidesToQuarter,
+  softDeleteQuarterPeriod,
+  toggleQuarterHidden,
   toggleQuarterLock,
   uploadAllocationsBatch,
   uploadAllowedEmailsBatch,
@@ -65,7 +76,10 @@ import {
 import { escapeHtml, promptCsvDelimiter, showToast, veritySwal } from '../lib/swal';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  formatQuarterDisplayLabel,
+  getQuarterRemainingBackupDays,
   getRoleLabel,
+  QUARTER_BACKUP_RETENTION_DAYS,
   type AllowedEmailEntry,
   type AnomalyGuide,
   type AnomalyRecord,
@@ -76,6 +90,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types/seruti';
+import { QuarterDeleteModal, type QuarterDeleteMode } from './QuarterDeleteModal';
 import { RoundedSelect } from './RoundedSelect';
 import { SqlScriptsPanel } from './SqlScriptsPanel';
 
@@ -136,6 +151,32 @@ export function AdminTab({
   const [newQuarterCode, setNewQuarterCode] = useState<QuarterCode>('I');
   const [makeActiveOnCreate, setMakeActiveOnCreate] = useState(true);
   const [quarterBusy, setQuarterBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    quarter: QuarterPeriod;
+    mode: QuarterDeleteMode;
+  } | null>(null);
+  const [quarterMigrationNeeded, setQuarterMigrationNeeded] = useState(false);
+  const [copiedQuarterMigration, setCopiedQuarterMigration] = useState(false);
+
+  const activeListQuarters = useMemo(
+    () =>
+      quarters
+        .filter((q) => !q.deletedAt)
+        .sort((a, b) => {
+          if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+          if (b.year !== a.year) return b.year - a.year;
+          return b.id.localeCompare(a.id);
+        }),
+    [quarters]
+  );
+
+  const deletedBackupQuarters = useMemo(
+    () =>
+      quarters
+        .filter((q) => Boolean(q.deletedAt))
+        .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || '')),
+    [quarters]
+  );
 
   // Section 3: Email Allowlist & 3-Role Access Management (Admin / PML / Supervisor)
   const [allowedEmails, setAllowedEmails] = useState<AllowedEmailEntry[]>([]);
@@ -617,11 +658,16 @@ export function AdminTab({
   const handleCreateQuarter = async () => {
     const qOrder: Record<QuarterCode, number> = { I: 1, II: 2, III: 3, IV: 4 };
     const candidateId = `${newYear}-Q${qOrder[newQuarterCode]}`;
-    if (quarters.some((q) => q.id === candidateId)) {
+    const existingQuarter = quarters.find((q) => q.id === candidateId);
+    if (existingQuarter) {
       await veritySwal({
         icon: 'info',
-        title: 'Periode Sudah Ada',
-        text: `Periode Triwulan ${newQuarterCode} ${newYear} sudah terdaftar.`,
+        title: existingQuarter.deletedAt
+          ? 'Periode Berada di Backup Terhapus'
+          : 'Periode Sudah Ada',
+        text: existingQuarter.deletedAt
+          ? `${formatQuarterDisplayLabel(existingQuarter.label)} saat ini berada di daftar Backup Terhapus (${QUARTER_BACKUP_RETENTION_DAYS} hari). Klik tombol Pulihkan di bagian Backup Terhapus atau hapus permanen terlebih dahulu.`
+          : `Periode Seruti Triwulan ${newQuarterCode} ${newYear} sudah terdaftar.`,
       });
       return;
     }
@@ -636,7 +682,10 @@ export function AdminTab({
         actorName
       );
       await onRefreshAll(created.id);
-      void showToast('success', `${created.label} berhasil dibuat.`);
+      void showToast(
+        'success',
+        `${formatQuarterDisplayLabel(created.label)} berhasil dibuat.`
+      );
     } catch (err) {
       await veritySwal({
         icon: 'error',
@@ -649,11 +698,12 @@ export function AdminTab({
   };
 
   const handleActivateQuarter = async (q: QuarterPeriod) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
     setQuarterBusy(true);
     try {
       await activateQuarterPeriod(q, quarters, actorName);
       await onRefreshAll(q.id);
-      void showToast('success', `${q.label} ditetapkan sebagai kegiatan aktif.`);
+      void showToast('success', `${displayLabel} ditetapkan sebagai kegiatan aktif.`);
     } catch (err) {
       await veritySwal({
         icon: 'error',
@@ -666,9 +716,10 @@ export function AdminTab({
   };
 
   const handleToggleLock = async (q: QuarterPeriod) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
     const confirm = await veritySwal({
       icon: 'question',
-      title: q.isLocked ? `Buka Kunci ${q.label}?` : `Kunci Input ${q.label}?`,
+      title: q.isLocked ? `Buka Kunci ${displayLabel}?` : `Kunci Input ${displayLabel}?`,
       text: q.isLocked
         ? 'PML akan dapat kembali menyimpan perubahan konfirmasi pada periode ini.'
         : 'PML hanya akan memiliki akses baca pada periode ini sampai Anda membukanya kembali.',
@@ -695,6 +746,158 @@ export function AdminTab({
     } finally {
       setQuarterBusy(false);
     }
+  };
+
+  const handleToggleHideQuarter = async (q: QuarterPeriod) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
+    if (q.isActive && !q.isHidden) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Triwulan Aktif Tidak Boleh Disembunyikan',
+        text: `${displayLabel} sedang berstatus Aktif. Pindahkan status Aktif ke triwulan lain terlebih dahulu sebelum menyembunyikan periode ini dari dropdown.`,
+      });
+      return;
+    }
+
+    const nextHidden = !q.isHidden;
+    setQuarterBusy(true);
+    try {
+      await toggleQuarterHidden(q, nextHidden, actorName);
+      await onRefreshAll(
+        nextHidden && selectedQuarter?.id === q.id ? undefined : selectedQuarter?.id
+      );
+      void showToast(
+        'success',
+        nextHidden
+          ? `${displayLabel} disembunyikan dari dropdown.`
+          : `${displayLabel} ditampilkan kembali di dropdown.`
+      );
+    } catch (err) {
+      if (err instanceof QuarterLifecycleColumnsMissingError) {
+        setQuarterMigrationNeeded(true);
+        await veritySwal({
+          icon: 'warning',
+          title: 'Migrasi Database Diperlukan',
+          text: err.message,
+        });
+      } else {
+        await veritySwal({
+          icon: 'error',
+          title: 'Gagal Mengubah Visibilitas Periode',
+          text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+        });
+      }
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleRequestDeleteQuarter = async (q: QuarterPeriod) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
+    if (q.isActive) {
+      await veritySwal({
+        icon: 'warning',
+        title: 'Triwulan Aktif Tidak Boleh Dihapus',
+        text: `${displayLabel} sedang berstatus Aktif. Pindahkan status Aktif ke triwulan lain terlebih dahulu sebelum menghapus periode ini.`,
+      });
+      return;
+    }
+    setDeleteTarget({ quarter: q, mode: 'soft' });
+  };
+
+  const handleConfirmDeleteQuarter = async (
+    q: QuarterPeriod,
+    mode: QuarterDeleteMode
+  ) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
+    setQuarterBusy(true);
+    try {
+      if (mode === 'soft') {
+        await softDeleteQuarterPeriod(q, actorName);
+        setDeleteTarget(null);
+        await onRefreshAll(
+          selectedQuarter?.id === q.id ? undefined : selectedQuarter?.id
+        );
+        void showToast(
+          'success',
+          `${displayLabel} dipindahkan ke Backup Terhapus (${QUARTER_BACKUP_RETENTION_DAYS} hari).`
+        );
+      } else {
+        await permanentlyDeleteQuarterPeriod(q);
+        setDeleteTarget(null);
+        await onRefreshAll(
+          selectedQuarter?.id === q.id ? undefined : selectedQuarter?.id
+        );
+        void showToast('success', `${displayLabel} dihapus secara permanen.`);
+      }
+    } catch (err) {
+      if (err instanceof QuarterLifecycleColumnsMissingError) {
+        setDeleteTarget(null);
+        setQuarterMigrationNeeded(true);
+        await veritySwal({
+          icon: 'warning',
+          title: 'Migrasi Database Diperlukan',
+          text: err.message,
+        });
+      } else {
+        await veritySwal({
+          icon: 'error',
+          title:
+            mode === 'permanent'
+              ? 'Gagal Menghapus Permanen Periode'
+              : 'Gagal Menghapus Periode',
+          text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+        });
+      }
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleRestoreQuarter = async (q: QuarterPeriod) => {
+    const displayLabel = formatQuarterDisplayLabel(q.label);
+    const confirm = await veritySwal({
+      icon: 'question',
+      title: `Pulihkan ${displayLabel}?`,
+      text: 'Seluruh data anomali, alokasi petugas, dan kamus panduan pada periode ini akan kembali aktif di daftar triwulan.',
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Pulihkan Periode',
+      cancelButtonText: 'Batal',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setQuarterBusy(true);
+    try {
+      await restoreDeletedQuarterPeriod(q, actorName);
+      await onRefreshAll(selectedQuarter?.id);
+      void showToast('success', `${displayLabel} berhasil dipulihkan dari backup.`);
+    } catch (err) {
+      await veritySwal({
+        icon: 'error',
+        title: 'Gagal Memulihkan Periode',
+        text: err instanceof Error ? err.message : 'Terjadi kesalahan.',
+      });
+    } finally {
+      setQuarterBusy(false);
+    }
+  };
+
+  const handleCopyQuarterMigration = async () => {
+    try {
+      await navigator.clipboard.writeText(QUARTERS_LIFECYCLE_MIGRATION_SQL);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = QUARTERS_LIFECYCLE_MIGRATION_SQL;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedQuarterMigration(true);
+    void showToast('success', 'SQL migrasi triwulan disalin ke clipboard.');
+    window.setTimeout(() => setCopiedQuarterMigration(false), 2200);
   };
 
   const handleAddAllowedEmail = async () => {
@@ -1088,7 +1291,9 @@ export function AdminTab({
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Target aktif:{' '}
             <strong className="text-[#0284C7] dark:text-sky-400">
-              {selectedQuarter ? selectedQuarter.label : 'Belum dipilih'}
+              {selectedQuarter
+                ? formatQuarterDisplayLabel(selectedQuarter.label)
+                : 'Belum dipilih'}
             </strong>
             {selectedQuarter ? ` · v${selectedQuarter.dataVersion}` : ''}
           </p>
@@ -2483,139 +2688,349 @@ export function AdminTab({
 
       {/* SECTION 2: QUARTER MANAGEMENT */}
       {section === 'quarters' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <section className="lg:col-span-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-6 space-y-5 self-start">
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Buka Periode Triwulan Baru
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Setiap triwulan memiliki ruang data terpisah untuk penggunaan berkelanjutan.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Tahun
-                </label>
-                <input
-                  type="number"
-                  min={2020}
-                  max={2100}
-                  value={newYear}
-                  onChange={(e) => setNewYear(Number(e.target.value) || new Date().getFullYear())}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Triwulan
-                </label>
-                <RoundedSelect
-                  value={newQuarterCode}
-                  onChange={(val) => setNewQuarterCode(val as QuarterCode)}
-                  ariaLabel="Pilih triwulan"
-                  options={[
-                    { value: 'I', label: 'Triwulan I' },
-                    { value: 'II', label: 'Triwulan II' },
-                    { value: 'III', label: 'Triwulan III' },
-                    { value: 'IV', label: 'Triwulan IV' },
-                  ]}
-                />
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={makeActiveOnCreate}
-                onChange={(e) => setMakeActiveOnCreate(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
-              />
-              Tetapkan langsung sebagai kegiatan Triwulan Aktif
-            </label>
-
-            <button
-              type="button"
-              disabled={quarterBusy}
-              onClick={handleCreateQuarter}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {quarterBusy ? 'Menyimpan...' : `Buat Triwulan ${newQuarterCode} ${newYear}`}
-            </button>
-          </section>
-
-          <section className="lg:col-span-7 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Daftar Periode Triwulan ({quarters.length})
-              </h2>
-            </div>
-            {quarters.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                Belum ada periode triwulan yang dibuat.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {quarters.map((q) => (
-                  <div
-                    key={q.id}
-                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm text-slate-900 dark:text-white">
-                          {q.label}
-                        </span>
-                        <span className="font-data text-xs text-slate-500 dark:text-slate-400">
-                          · {q.id} · v{q.dataVersion}
-                        </span>
-                        {q.isActive && (
-                          <span className="text-xs font-semibold text-[#0284C7] dark:text-sky-400">
-                            · Aktif
-                          </span>
-                        )}
-                        {q.isLocked && (
-                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-                            · Terkunci
-                          </span>
-                        )}
-                      </div>
-                      <p className="font-data text-xs text-slate-500 dark:text-slate-400">
-                        {q.anomalyCount} anomali · {q.allocationCount} alokasi · {q.guideCount} panduan
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {q.lastAdminAction} ({q.lastAdminUpdateBy})
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {!q.isActive && (
-                        <button
-                          type="button"
-                          disabled={quarterBusy}
-                          onClick={() => void handleActivateQuarter(q)}
-                          className="px-3 py-1.5 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-sky-300 text-xs font-semibold cursor-pointer"
-                        >
-                          Jadikan Aktif
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={quarterBusy}
-                        onClick={() => void handleToggleLock(q)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        {q.isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                        {q.isLocked ? 'Buka Kunci' : 'Kunci Input'}
-                      </button>
-                    </div>
+        <div className="space-y-5">
+          {quarterMigrationNeeded && (
+            <div className="rounded-2xl border border-amber-300/90 dark:border-amber-700/70 bg-amber-50/90 dark:bg-amber-950/35 p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      Jalankan SQL Migrasi Kolom Sembunyikan & Backup 30 Hari di Supabase
+                    </p>
+                    <p className="text-[11.5px] text-amber-800/90 dark:text-amber-300/90">
+                      Salin perintah SQL singkat di bawah lalu tempel & jalankan sekali di Supabase SQL Editor, kemudian muat ulang halaman.
+                    </p>
                   </div>
-                ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyQuarterMigration()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    {copiedQuarterMigration ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedQuarterMigration ? 'Tersalin' : 'Salin SQL Migrasi'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuarterMigrationNeeded(false)}
+                    aria-label="Tutup panduan migrasi"
+                    className="p-1.5 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-            )}
-          </section>
+              <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] font-data overflow-x-auto max-h-44 leading-relaxed">
+                {QUARTERS_LIFECYCLE_MIGRATION_SQL}
+              </pre>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <section className="lg:col-span-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] p-6 space-y-5 self-start">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Buka Periode Triwulan Baru
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Setiap triwulan memiliki ruang data terpisah untuk penggunaan berkelanjutan.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Tahun
+                  </label>
+                  <input
+                    type="number"
+                    min={2020}
+                    max={2100}
+                    value={newYear}
+                    onChange={(e) =>
+                      setNewYear(Number(e.target.value) || new Date().getFullYear())
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#08101A] font-data text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Triwulan
+                  </label>
+                  <RoundedSelect
+                    value={newQuarterCode}
+                    onChange={(val) => setNewQuarterCode(val as QuarterCode)}
+                    ariaLabel="Pilih triwulan"
+                    options={[
+                      { value: 'I', label: 'Triwulan I' },
+                      { value: 'II', label: 'Triwulan II' },
+                      { value: 'III', label: 'Triwulan III' },
+                      { value: 'IV', label: 'Triwulan IV' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={makeActiveOnCreate}
+                  onChange={(e) => setMakeActiveOnCreate(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-[#0284C7] focus:ring-[#0284C7]"
+                />
+                Tetapkan langsung sebagai kegiatan Triwulan Aktif
+              </label>
+
+              <button
+                type="button"
+                disabled={quarterBusy}
+                onClick={handleCreateQuarter}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {quarterBusy
+                  ? 'Menyimpan...'
+                  : `Buat Seruti Triwulan ${newQuarterCode} ${newYear}`}
+              </button>
+            </section>
+
+            <div className="lg:col-span-7 space-y-5">
+              <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Daftar Periode Triwulan ({activeListQuarters.length})
+                  </h2>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Triwulan aktif tampil teratas di dropdown
+                  </span>
+                </div>
+                {activeListQuarters.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Belum ada periode triwulan yang dibuat.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeListQuarters.map((q) => {
+                      const displayLabel = formatQuarterDisplayLabel(q.label);
+                      return (
+                        <div
+                          key={q.id}
+                          className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+                            q.isHidden
+                              ? 'bg-slate-50/70 dark:bg-slate-900/35'
+                              : ''
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-semibold text-sm ${
+                                  q.isHidden
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
+                                {displayLabel}
+                              </span>
+                              <span className="font-data text-xs text-slate-500 dark:text-slate-400">
+                                · {q.id} · v{q.dataVersion}
+                              </span>
+                              {q.isActive && (
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <span className="relative flex h-2 w-2">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                                  </span>
+                                  Aktif
+                                </span>
+                              )}
+                              {q.isLocked && (
+                                <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                                  · Terkunci
+                                </span>
+                              )}
+                              {q.isHidden && (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                  · <EyeOff className="w-3 h-3" /> Tersembunyi dari dropdown
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-data text-xs text-slate-500 dark:text-slate-400">
+                              {q.anomalyCount} anomali · {q.allocationCount} alokasi ·{' '}
+                              {q.guideCount} panduan
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {q.lastAdminAction} ({q.lastAdminUpdateBy})
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {!q.isActive && (
+                              <button
+                                type="button"
+                                disabled={quarterBusy}
+                                onClick={() => void handleActivateQuarter(q)}
+                                className="px-3 py-1.5 rounded-xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[#0369A1] dark:text-sky-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                Jadikan Aktif
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={quarterBusy}
+                              onClick={() => void handleToggleLock(q)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {q.isLocked ? (
+                                <Unlock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                              {q.isLocked ? 'Buka Kunci' : 'Kunci Input'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={quarterBusy}
+                              onClick={() => void handleToggleHideQuarter(q)}
+                              title={
+                                q.isActive
+                                  ? 'Triwulan aktif tidak boleh disembunyikan'
+                                  : q.isHidden
+                                  ? 'Tampilkan kembali di dropdown atas'
+                                  : 'Sembunyikan dari dropdown atas'
+                              }
+                              aria-label={
+                                q.isHidden
+                                  ? `Tampilkan ${displayLabel} di dropdown`
+                                  : `Sembunyikan ${displayLabel} dari dropdown`
+                              }
+                              className={`p-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                q.isActive
+                                  ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-600 dark:hover:text-amber-400'
+                                  : q.isHidden
+                                  ? 'border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#08101A] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {q.isHidden ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={quarterBusy}
+                              onClick={() => void handleRequestDeleteQuarter(q)}
+                              title={
+                                q.isActive
+                                  ? 'Triwulan aktif tidak boleh dihapus'
+                                  : `Hapus ${displayLabel} (backup 30 hari)`
+                              }
+                              aria-label={`Hapus ${displayLabel}`}
+                              className={`p-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                q.isActive
+                                  ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-600 dark:hover:text-amber-400'
+                                  : 'border-rose-200 dark:border-rose-900/70 bg-rose-50/80 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 30-Day Soft-Deleted Quarters Backup Panel */}
+              <section className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1826] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Backup Terhapus · Retensi {QUARTER_BACKUP_RETENTION_DAYS} Hari (
+                      {deletedBackupQuarters.length})
+                    </h2>
+                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Otomatis dihapus permanen setelah {QUARTER_BACKUP_RETENTION_DAYS} hari
+                  </span>
+                </div>
+
+                {deletedBackupQuarters.length === 0 ? (
+                  <div className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
+                    Tidak ada triwulan di folder backup. Periode yang dihapus akan disimpan aman di sini selama{' '}
+                    <strong>{QUARTER_BACKUP_RETENTION_DAYS} hari</strong> sebelum terhapus permanen sehingga dapat dipulihkan jika terjadi kesalahan.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {deletedBackupQuarters.map((q) => {
+                      const displayLabel = formatQuarterDisplayLabel(q.label);
+                      const remainingDays = getQuarterRemainingBackupDays(q.deletedAt);
+                      return (
+                        <div
+                          key={q.id}
+                          className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-rose-50/25 dark:bg-rose-950/10"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-sm text-slate-800 dark:text-slate-100">
+                                {displayLabel}
+                              </span>
+                              <span className="font-data text-xs text-slate-500 dark:text-slate-400">
+                                · {q.id}
+                              </span>
+                              <span className="font-data text-xs font-semibold text-amber-700 dark:text-amber-400">
+                                · Sisa {remainingDays} hari
+                              </span>
+                            </div>
+                            <p className="font-data text-xs text-slate-500 dark:text-slate-400">
+                              {q.anomalyCount} anomali · {q.allocationCount} alokasi ·{' '}
+                              {q.guideCount} panduan
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              Dihapus oleh {q.deletedBy || q.lastAdminUpdateBy || 'Admin'}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={quarterBusy}
+                              onClick={() => void handleRestoreQuarter(q)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Pulihkan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={quarterBusy}
+                              onClick={() =>
+                                setDeleteTarget({ quarter: q, mode: 'permanent' })
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Hapus Permanen
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2978,6 +3393,15 @@ export function AdminTab({
       {section === 'sql_scripts' && (
         <SqlScriptsPanel userProfile={userProfile} />
       )}
+
+      {/* Strict 15-Second + Code Confirmation Modal for Quarter Soft/Permanent Delete */}
+      <QuarterDeleteModal
+        quarter={deleteTarget?.quarter ?? null}
+        mode={deleteTarget?.mode ?? 'soft'}
+        busy={quarterBusy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDeleteQuarter}
+      />
     </div>
   );
 }

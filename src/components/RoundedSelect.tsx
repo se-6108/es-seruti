@@ -6,6 +6,8 @@ export interface SelectOption {
   value: string;
   label: string;
   hint?: string;
+  liveDot?: boolean;
+  liveLabel?: string;
 }
 
 interface RoundedSelectProps {
@@ -196,17 +198,47 @@ export function RoundedSelect({
                           : 'text-slate-700 dark:text-slate-200 hover:bg-sky-50/80 dark:hover:bg-slate-800/80'
                       }`}
                     >
-                      <span className="truncate">
-                        {opt.label}
-                        {opt.hint && (
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        {opt.liveDot && (
                           <span
-                            className={`ml-1.5 text-[11px] ${
-                              isSelected ? 'text-sky-100' : 'text-slate-400'
-                            }`}
+                            className="relative inline-flex h-2 w-2 shrink-0"
+                            aria-hidden="true"
                           >
-                            {opt.hint}
+                            <span
+                              className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                                isSelected ? 'bg-emerald-200' : 'bg-emerald-400'
+                              }`}
+                            />
+                            <span
+                              className={`relative inline-flex rounded-full h-2 w-2 ${
+                                isSelected ? 'bg-emerald-300' : 'bg-emerald-500'
+                              }`}
+                            />
                           </span>
                         )}
+                        <span className="truncate">
+                          {opt.label}
+                          {opt.liveLabel && (
+                            <span
+                              className={`ml-1.5 text-[11px] font-semibold ${
+                                isSelected
+                                  ? 'text-emerald-200'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              · {opt.liveLabel}
+                            </span>
+                          )}
+                          {!opt.liveLabel && opt.hint && (
+                            <span
+                              className={`ml-1.5 text-[11px] ${
+                                isSelected ? 'text-sky-100' : 'text-slate-400'
+                              }`}
+                            >
+                              {opt.hint}
+                            </span>
+                          )}
+                        </span>
                       </span>
                       {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
                     </button>
@@ -236,13 +268,21 @@ export function RoundedSelect({
             : 'border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#0D1321] hover:border-slate-300 dark:hover:border-slate-600 text-slate-800 dark:text-slate-100'
         }`}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0">
-          {active && (
+        <span className="inline-flex items-center gap-2 min-w-0">
+          {selectedOption?.liveDot ? (
+            <span
+              className="relative inline-flex h-2 w-2 shrink-0"
+              aria-hidden="true"
+            >
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+            </span>
+          ) : active ? (
             <span
               className="w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-cyan-400 shrink-0"
               aria-hidden="true"
             />
-          )}
+          ) : null}
           <span
             className={`truncate ${
               !selectedOption ? 'text-slate-400 dark:text-slate-500 font-normal' : ''

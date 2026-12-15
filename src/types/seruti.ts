@@ -34,6 +34,9 @@ export interface QuarterPeriod {
   label: string;
   isActive: boolean;
   isLocked: boolean;
+  isHidden: boolean;
+  deletedAt?: IsoTimestamp | null;
+  deletedBy?: string;
   dataVersion: number;
   lastAdminAction: string;
   lastAdminUpdateBy: string;
@@ -159,6 +162,32 @@ export const FIELD_LIMITS = {
 } as const;
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'fayadh.latsar91@gmail.com';
+export const QUARTER_BACKUP_RETENTION_DAYS = 30;
+
+/**
+ * Ensures quarter labels always begin cleanly with "Seruti " (e.g. "Seruti Triwulan IV 2026")
+ * without duplicating the prefix on newly saved records.
+ */
+export function formatQuarterDisplayLabel(rawLabel: string): string {
+  const clean = String(rawLabel || '').trim();
+  if (!clean) return '';
+  if (/^seruti\s+/i.test(clean)) {
+    return `Seruti ${clean.replace(/^seruti\s+/i, '').trim()}`;
+  }
+  return `Seruti ${clean}`;
+}
+
+/**
+ * Returns remaining backup retention days (0..30) before a soft-deleted quarter is purged permanently.
+ */
+export function getQuarterRemainingBackupDays(deletedAt?: string | null): number {
+  if (!deletedAt) return QUARTER_BACKUP_RETENTION_DAYS;
+  const deletedMs = new Date(deletedAt).getTime();
+  if (Number.isNaN(deletedMs)) return QUARTER_BACKUP_RETENTION_DAYS;
+  const expiresMs = deletedMs + QUARTER_BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const remainingMs = expiresMs - Date.now();
+  return Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+}
 
 export function normalizeRole(raw: unknown): UserRole {
   const s = String(raw || '').trim().toLowerCase();
